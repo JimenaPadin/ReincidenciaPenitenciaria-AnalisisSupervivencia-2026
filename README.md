@@ -50,18 +50,6 @@ reincidencia-supervivencia/
 - Para citar los paquetes de R: `citation("survival")`, `citation("carData")`, etc. `R/99_citas.R` imprime todas y genera `informe/paquetes.bib`.
 - El informe usa por defecto el estilo de citas de Pandoc (autor-año). Para APA 7, descargar `apa.csl` del repositorio *Citation Style Language* a `informe/` y descomentar la línea `csl: apa.csl` del encabezado de `informe.qmd`.
 
-## Subir a GitHub
-
-Crear en GitHub un repositorio vacío y, desde esta carpeta:
-
-```bash
-git init
-git add .
-git commit -m "Estructura inicial del proyecto"
-git branch -M main
-git remote add origin https://github.com/<usuario>/reincidencia-supervivencia.git
-git push -u origin main
-```
 
 ## Referencias
 
