@@ -1,0 +1,193 @@
+---
+title: "Tiempo hasta la reincidencia en personas liberadas de prisión"
+subtitle: "Análisis de Supervivencia — Trabajo final"
+author: "[Tu nombre]"
+date: today
+lang: es
+bibliography: [referencias.bib, paquetes.bib]
+# Para usar estilo APA: descargar apa.csl (repositorio Citation Style Language)
+# a esta carpeta y descomentar la línea siguiente.
+# csl: apa.csl
+format:
+  pdf:
+    number-sections: true
+    fontsize: 11pt
+    geometry: margin=2.5cm
+    fig-pos: "H"
+  html:
+    number-sections: true
+    toc: true
+execute:
+  echo: false
+  warning: false
+  message: false
+---
+
+```{r}
+#| label: setup
+#| include: false
+source("R/00_setup.R", encoding = "UTF-8")
+# Si todavía no se corrió el análisis, se corre ahora
+if (!file.exists("resultados/tablas/tabla_hr_cox.csv")) {
+  source("run_all.R", encoding = "UTF-8")
+}
+leer <- function(f) read.csv(file.path("resultados/tablas", f), encoding = "UTF-8")
+```
+
+# Resumen ejecutivo
+
+[Escribir al final, en media página: problema, datos, técnicas, resultado principal con cifras y conclusión.]
+
+# Presentación del problema
+
+[Contexto de la reincidencia penal y por qué el análisis de supervivencia es adecuado: el evento es un nuevo arresto, el tiempo se mide desde la liberación y hay observaciones censuradas.]
+
+**Pregunta de investigación:** [por ejemplo: ¿la ayuda financiera, el empleo y las características de la persona modifican el riesgo de ser arrestada nuevamente durante el primer año?]
+
+# Metodología
+
+Se siguió la metodología de @moore2016, con los paquetes de R citados en la sección de referencias. Las técnicas aplicadas fueron:
+
+- **Kaplan-Meier y log-rank:** estimación no paramétrica de la función de supervivencia $S(t)$ y comparación entre grupos.
+- **Modelo de riesgos proporcionales de Cox:** $h(t \mid x) = h_0(t)\exp(\beta' x)$, estimado por verosimilitud parcial e interpretado mediante razones de riesgo (hazard ratios) [@therneau2000].
+- **Diagnóstico:** residuos de Schoenfeld (supuesto de riesgos proporcionales), residuos martingala (forma funcional), deviance (atípicos) y dfbeta (influencia).
+- **Covariables dependientes del tiempo:** formato de proceso de conteo, con el empleo de la semana previa.
+- **Modelos paramétricos:** exponencial, Weibull, log-normal y log-logística, comparados por AIC y contrastados con Cox.
+
+[Ajustar esta lista a lo realmente usado y mantenerla en una página.]
+
+# Datos
+
+Se utilizó el conjunto `Rossi` del paquete `carData` [@fox2019], proveniente del estudio de @rossi1980: personas liberadas de prisión en Maryland, seguidas durante 52 semanas. Variables: `week` (semana del primer arresto o fin del seguimiento), `arrest` (1 = arrestado), `fin` (ayuda financiera), `age`, `race`, `wexp` (experiencia laboral previa), `mar` (estado civil), `paro` (libertad condicional), `prio` (condenas previas) y `emp1`–`emp52` (empleo semanal).
+
+[Verificar la descripción de cada variable con `?carData::Rossi` y con @rossi1980, e incluir cuántas personas reincidieron y cuántas fueron censuradas.]
+
+```{r}
+#| label: tbl-desc-cat
+#| tbl-cap: "Descripción de covariables categóricas. Fuente: elaboración propia con datos de Rossi et al. (1980), paquete carData."
+knitr::kable(leer("tabla_descriptiva_cat.csv"))
+```
+
+```{r}
+#| label: tbl-desc-num
+#| tbl-cap: "Descripción de covariables numéricas. Fuente: elaboración propia con datos de Rossi et al. (1980), paquete carData."
+knitr::kable(leer("tabla_descriptiva_num.csv"))
+```
+
+# Resultados
+
+## Supervivencia no paramétrica
+
+```{r}
+#| label: fig-km
+#| fig-cap: "Curva de Kaplan-Meier del tiempo hasta nuevo arresto. Fuente: elaboración propia con datos de Rossi et al. (1980), paquete carData."
+knitr::include_graphics("resultados/figuras/km_global.png")
+```
+
+```{r}
+#| label: tbl-km
+#| tbl-cap: "Probabilidad de no reincidir a semanas seleccionadas. Fuente: elaboración propia con datos de Rossi et al. (1980), paquete carData."
+knitr::kable(leer("tabla_supervivencia_km.csv"))
+```
+
+```{r}
+#| label: fig-km-fin
+#| fig-cap: "Curvas de Kaplan-Meier según ayuda financiera. Fuente: elaboración propia con datos de Rossi et al. (1980), paquete carData."
+knitr::include_graphics("resultados/figuras/km_fin.png")
+```
+
+```{r}
+#| label: tbl-logrank
+#| tbl-cap: "Test log-rank por covariable categórica. Fuente: elaboración propia con datos de Rossi et al. (1980), paquete carData."
+knitr::kable(leer("tabla_logrank.csv"))
+```
+
+[Interpretar: ¿qué grupos difieren y en qué sentido?]
+
+## Modelo de Cox
+
+```{r}
+#| label: tbl-cox
+#| tbl-cap: "Razones de riesgo del modelo de Cox. Fuente: elaboración propia con datos de Rossi et al. (1980), paquete carData."
+knitr::kable(leer("tabla_hr_cox.csv"))
+```
+
+```{r}
+#| label: fig-forest
+#| fig-cap: "Razones de riesgo con intervalos de confianza del 95 %. Fuente: elaboración propia con datos de Rossi et al. (1980), paquete carData."
+knitr::include_graphics("resultados/figuras/forest_cox.png")
+```
+
+[Interpretar en lenguaje llano: «el riesgo semanal de nuevo arresto es X % menor/mayor para...».]
+
+## Diagnóstico
+
+```{r}
+#| label: tbl-zph
+#| tbl-cap: "Test de riesgos proporcionales (Schoenfeld). Fuente: elaboración propia con datos de Rossi et al. (1980), paquete carData."
+knitr::kable(leer("tabla_zph.csv"))
+```
+
+```{r}
+#| label: fig-schoenfeld
+#| fig-cap: "Residuos de Schoenfeld escalados. Fuente: elaboración propia con datos de Rossi et al. (1980), paquete carData."
+knitr::include_graphics("resultados/figuras/diag_schoenfeld.png")
+```
+
+[Indicar si algún coeficiente varía en el tiempo y cómo se trató. Comentar también los gráficos de martingala, deviance y dfbeta (están en `resultados/figuras/`; incluir solo los que aporten).]
+
+## Covariable dependiente del tiempo
+
+```{r}
+#| label: tbl-td
+#| tbl-cap: "Razones de riesgo con empleo rezagado como covariable dependiente del tiempo. Fuente: elaboración propia con datos de Rossi et al. (1980), paquete carData."
+knitr::kable(leer("tabla_hr_tiempo_dep.csv"))
+```
+
+[Interpretar el efecto del empleo y comparar el efecto de la ayuda financiera con el modelo anterior.]
+
+## Modelos paramétricos
+
+```{r}
+#| label: tbl-aic
+#| tbl-cap: "Comparación de distribuciones paramétricas por AIC. Fuente: elaboración propia con datos de Rossi et al. (1980), paquete carData."
+knitr::kable(leer("tabla_aic.csv"))
+```
+
+```{r}
+#| label: tbl-comp
+#| tbl-cap: "Razones de riesgo: Cox frente a Weibull. Fuente: elaboración propia con datos de Rossi et al. (1980), paquete carData."
+knitr::kable(leer("tabla_comparacion_cox_weibull.csv"))
+```
+
+[Comentar si Weibull (u otra) es razonable y si coincide con Cox.]
+
+# Discusión y alcance de los resultados
+
+[Qué responden los resultados a la pregunta planteada. Limitaciones a considerar: la ayuda financiera fue asignada de forma aleatoria en el estudio original, pero las demás covariables no, por lo que sus efectos son asociaciones; datos de una población y época específicas (verificar período y lugar en @rossi1980); posible incumplimiento del supuesto de riesgos proporcionales; empleo medido semanalmente.]
+
+# Conclusiones y futuros pasos
+
+[Conclusiones concretas y breves. Futuros pasos posibles: riesgos competitivos, modelos de fragilidad, efectos que varían en el tiempo, validación con otros datos.]
+
+# Referencias {-}
+
+::: {#refs}
+:::
+
+[Los paquetes de R usados están citados en `paquetes.bib`, generado con `citation()`. Citarlos en el texto, por ejemplo: survival [@R-survival], carData [@R-carData], survminer [@R-survminer]. Revisar las claves en ese archivo.]
+
+# Apéndice {-}
+
+Código completo y datos: [pegar aquí el enlace al repositorio de GitHub].
+
+```{r}
+#| label: codigo
+#| output: asis
+#| eval: false
+# Cambiar a eval: true para imprimir todo el código en el PDF
+for (s in list.files("R", pattern = "\\.R$", full.names = TRUE)) {
+  cat("\n\n**", basename(s), "**\n\n```r\n",
+      paste(readLines(s, encoding = "UTF-8"), collapse = "\n"), "\n```\n", sep = "")
+}
+```
