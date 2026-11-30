@@ -1,0 +1,1089 @@
+---
+title: "Tiempo hasta la reincidencia y puntaje COMPAS"
+subtitle: "Análisis de Supervivencia — Trabajo final"
+author: "Jimena Padín"
+date: "2026"
+lang: es
+bibliography: [referencias.bib, paquetes.bib]
+csl: apa.csl
+nocite: '@R-base, @R-survival, @R-survminer, @R-randomForestSRC, @R-ggplot2, @R-dplyr, @R-knitr, @R-kableExtra, @R-gridExtra'
+output:
+  bookdown::pdf_document2:
+    toc: true
+    number_sections: true
+    keep_tex: true
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = F, warning = FALSE, message = FALSE,
+                      fig.width = 6, fig.height = 4)
+knitr::knit_hooks$set(inline = function(x) {
+  if (is.numeric(x)) format(x, decimal.mark = ",", big.mark = ".", 
+                            scientific = FALSE) else as.character(x)})
+options(OutDec = ",")
+
+library(survival)
+library(survminer)
+library(randomForestSRC)
+library(dplyr)
+library(ggplot2)
+library(knitr)
+library(gridExtra)
+library(kableExtra)
+
+fuente <- "\n Fuente: elaboración propia con datos de ProPublica (Angwin et al., 2016)."
+
+# Genera paquetes.bib con las citas de los paquetes
+knitr::write_bib(c("base", "survival", "survminer", "randomForestSRC",
+                   "dplyr", "ggplot2", "knitr", "gridExtra", "kableExtra"), file = "paquetes.bib")
+```
+
+```{r}
+# Funciones auxiliares ------------------------------------------------------
+tabla_hr <- function(m, cap) {
+  s <- summary(m)$conf.int
+  kable(round(s[, c("exp(coef)", "lower .95", "upper .95"), drop = FALSE], 3),
+        caption = paste(cap, fuente), booktabs=T)|>
+  kableExtra::kable_styling(
+    latex_options = "hold_position")
+}
+
+# Test de riesgos proporcionales (Schoenfeld) para un modelo de Cox
+chequear_ph <- function(m, cap) {
+  z <- cox.zph(m)
+  kable(round(z$table, 3), caption = paste(cap, fuente), booktabs=T) |>
+  kableExtra::kable_styling(
+    latex_options = "hold_position")
+}
+
+# Forma funcional de una covariable continua (residuos martingala del modelo sin ella)
+forma_funcional <- function(var, datos, transf = identity, etiqueta = var) {
+  otras <- setdiff(c("age", "sex", "priors_count", "cargo"), var)
+  f <- as.formula(paste("Surv(start, end, event) ~", paste(otras, collapse = " + ")))
+  r <- residuals(coxph(f, data = datos), type = "martingale")
+  x <- transf(datos[[var]])
+  plot(x, r, pch = ".", col = "grey50", xlab = etiqueta,
+       ylab = "Residuo martingala", main = paste("Forma funcional:", etiqueta))
+  lines(lowess(x, r), col = "red", lwd = 2)
+  abline(h = 0, lty = 2)
+}
+```
+
+\newpage
+
+# Resumen ejecutivo
+
+**Problema.** El puntaje COMPAS (1 a 10) se usa en Estados Unidos para estimar el riesgo de reincidencia, y su desempeño según raza generó una controversia pública en 2016. Este trabajo pregunta cuánta información sobre el tiempo hasta un nuevo arresto agrega el puntaje una vez conocidos la edad, los antecedentes, el sexo y el tipo de cargo, y si esa relación difiere entre personas afroamericanas y blancas.
+
+**Datos y métodos.** Se usaron los datos de ProPublica del condado de Broward (10.279 personas y 3.441 nuevos arrestos; 66,5 % de observaciones censuradas). Se ajustaron tres modelos de Cox (solo puntaje, solo variables observables y ambos), se compararon con bosques aleatorios de supervivencia por la concordancia en una muestra de prueba, se contrastó la relación entre puntaje y riesgo según raza y se simuló el análisis con muestras de 100, 300 y 1.000 personas.
+
+**Resultados.** El puntaje se asocia de forma creciente con el riesgo (razón de riesgo de 1,22 por punto de decil; concordancia de 0,665). Las variables observables, sin el puntaje, alcanzan una concordancia algo mayor (0,684). Al agregar el puntaje, el aporte es detectable pero pequeño: la razón de riesgo baja a 1,10 por punto y la concordancia sube a 0,695. Los bosques de supervivencia no mejoraron a los modelos de Cox. La relación entre puntaje y riesgo no difiere de forma detectable entre grupos (cociente de razones de riesgo de 0,98; IC 95 %: 0,95–1,01), aunque los falsos positivos son 50,6 % en personas afroamericanas y 26,9 % en blancas, algo esperable cuando la reincidencia observada difiere entre grupos (46,8 % y 36,8 %). Con 300 personas, la potencia para detectar el aporte del puntaje es de 57,6 %.
+
+**Conclusión.** En estos datos el puntaje resume en buena parte información que ya está en las variables observables y agrega un aporte adicional pequeño. Los resultados describen asociaciones; no establecen causalidad ni permiten juzgar la equidad del puntaje.
+
+# Presentación del problema
+
+En 2016, ProPublica analizó el algoritmo COMPAS, utilizado en el sistema penal de Estados Unidos para estimar el riesgo de reincidencia y apoyar decisiones judiciales, y encontró que, entre las personas que no volvieron a ser arrestadas, las personas negras tenían mayor probabilidad de haber sido clasificadas como de riesgo alto que las blancas [@angwin2016]. Los desarrolladores respondieron que el puntaje es equitativo en otro sentido: dentro de cada nivel de puntaje, la proporción de personas que reinciden es similar entre grupos. Trabajos posteriores mostraron que ambas afirmaciones pueden ser ciertas a la vez, dado que cuando las tasas de reincidencia observadas difieren entre grupos, no es posible satisfacer ambos criterios de equidad simultáneamente [@chouldechova2017; @kleinberg2016].
+
+Este trabajo no pretende retomar esa discusión. Propone una pregunta previa y acotada, abordable mediante análisis de supervivencia: ¿qué información agrega el puntaje COMPAS sobre el tiempo hasta un nuevo arresto, más allá de lo que ya aportan la edad, los antecedentes, el sexo y el tipo de cargo? Si el aporte adicional es escaso, el puntaje funcionaría en gran medida como un resumen de variables observables ya disponibles.
+
+[Hipótesis]{.underline}
+
+**H1.** El puntaje COMPAS se asocia de forma creciente con el riesgo de nuevo arresto a lo largo del tiempo.
+
+**H2.** Las covariables observables (edad, antecedentes, sexo y tipo de cargo) predicen el tiempo hasta el nuevo arresto al menos tan bien como el puntaje COMPAS por sí solo.
+
+**H3.** El puntaje COMPAS aporta información predictiva adicional a la contenida en las covariables observables.
+
+**H4.** La asociación entre el puntaje COMPAS y el riesgo de nuevo arresto no difiere entre personas negras y blancas (ausencia de interacción relevante por raza).
+
+\newpage
+
+[Preguntas complementarias]{.underline}
+
+- ¿Un modelo más flexible de supervivencia (como un bosque aleatorio de supervivencia) mejora la capacidad predictiva respecto de un modelo semiparamétrico de Cox?
+
+- ¿Cómo se distribuyen el puntaje COMPAS y los errores de clasificación según raza en la muestra analizada, mediante una descripción exploratoria sin prueba formal?
+
+
+# Metodología
+
+Se siguió la metodología de Moore (2016) con los paquetes de R citados en las referencias. Los pasos, en el orden en que aparecen en el informe, son los siguientes.
+
+1. **Depuración y bases de análisis.** La fuente está en formato de proceso de conteo, con un intervalo `(start, end]` por fila. Se eliminaron los intervalos de longitud cero, se corrigieron los solapamientos, se recodificó el cargo en dos niveles (delito grave o menor) y se excluyeron los registros sin cargo o con categorías de muy baja frecuencia, que producían separación y falta de convergencia. Se trabajó con la base de intervalos (Kaplan-Meier y Cox) y con una base por persona (descriptivos, bosques y tablas a horizonte fijo).
+2. **Estimación no paramétrica.** Curvas de Kaplan-Meier [@kaplan1958] globales y por categoría de puntaje. Como `survdiff()` no admite datos en formato `start/end`, el log-rank se obtuvo con el test de score de un modelo de Cox con la misma variable, que es equivalente.
+3. **Modelos de Cox.** El modelo $h(t \mid x) = h_0(t)\exp(\beta' x)$ [@cox1972; @moore2016] se estimó por verosimilitud parcial, maximizada con Newton-Raphson (`survival::coxph`, empates por el método de Efron), y se revisó la convergencia en cada ajuste. El modelo 1 usa solo el puntaje; el modelo 2, edad, sexo, antecedentes y tipo de cargo; el modelo 3, ambos. Como el modelo 2 está contenido en el 3, se compararon con una prueba de razón de verosimilitud; los tres se compararon por AIC e índice de concordancia [@harrell1982].
+4. **Especificación.** El puntaje entra como decil continuo (un parámetro); su comparación con las categorías oficiales (Low, Medium, High) y con el decil como factor está en el Apéndice B. Los antecedentes entran como $\log(1 + \text{antecedentes})$ y la edad de forma lineal, según los residuos martingala; el spline de la edad se usa como análisis de sensibilidad (Apéndice E). Las categorías oficiales se usan en Kaplan-Meier, en la descripción y en las tablas de errores, por ser la forma en que el puntaje se comunica. Una selección hacia atrás por AIC con otras variables observables evalúa si el modelo 2 está subespecificado.
+5. **Supuestos.** Riesgos proporcionales con residuos de Schoenfeld [@grambsch1994] y forma funcional con residuos martingala [@therneau2000], después de cada modelo (Apéndice C).
+6. **Aprendizaje automático.** Bosques aleatorios de supervivencia [@ishwaran2008] con las variables de los modelos 2 y 3. La base por persona se dividió al azar en entrenamiento (70 %) y prueba (30 %), con semilla fija, y los modelos se compararon por concordancia en la muestra de prueba, con intervalos y diferencias por bootstrap (1.000 remuestreos de esa muestra).
+7. **Análisis según raza.** Modelo de Cox con raza, puntaje, su interacción y las mismas covariables, contrastado con una prueba de razón de verosimilitud. Para describir los errores de clasificación se fijó un horizonte de 730 días y se calcularon la distribución del puntaje, la reincidencia dentro de cada nivel y los falsos positivos y negativos, con intervalos de Wilson [@wilson1927]. Esta parte es descriptiva y no incluye pruebas formales.
+8. **Simulación.** Se repitió 500 veces el ajuste de los modelos 2 y 3 en subconjuntos aleatorios de 100, 300 y 1.000 personas, para estimar la potencia de la prueba de razón de verosimilitud, el ancho de los intervalos y su cobertura respecto de la estimación de la base completa.
+
+El código y los datos están en el repositorio del Apéndice J.
+
+
+\newpage
+
+# Datos
+
+Se utiliza el archivo `cox-parsed.csv` del repositorio `propublica/compas-analysis` [@angwin2016], estructurado en formato de proceso de conteo donde cada fila representa un intervalo `(start, end]` durante el cual la persona estuvo en riesgo de un nuevo arresto. Los huecos entre intervalos se interpretan como lapsos fuera de riesgo (parecen reflejar periodos de custodia o detención en los registros de ProPublica), mientras que los cortes contiguos reflejan cambios en el seguimiento sin interrupción del riesgo. Los modelos de Kaplan-Meier y de Cox se estiman sobre todos los intervalos, en tanto que las tablas descriptivas y los bosques aleatorios de supervivencia trabajan sobre una base agregada a nivel de persona con el tiempo total acumulado en riesgo y la ocurrencia del evento. 
+
+```{r datos, include=F}
+raw <- read.csv("../data/cox-parsed.csv")
+
+cat("Filas:", nrow(raw), "| personas distintas:", length(unique(raw$id)), "\n")
+```
+
+```{r preparacion1}
+data <- raw |>
+  filter(score_text != "N/A", end > start) |>
+  mutate(score_factor = factor(score_text, levels = c("Low", "Medium", "High")),
+         sex = factor(sex),
+         race = relevel(factor(race), ref = "Caucasian"),
+         c_charge_degree = factor(c_charge_degree))
+```
+
+```{r preparacion2, include=F}
+data |> group_by(c_charge_degree) |>
+  summarise(filas = n(), personas = n_distinct(id), eventos = sum(event)) |>
+  arrange(desc(filas))
+
+data <- data |>
+  mutate(cargo = case_when(
+    grepl("^\\(F", c_charge_degree) ~ "Felony",
+    grepl("^\\(M", c_charge_degree) ~ "Misdemeanor",
+    TRUE ~ NA_character_), 
+    cargo = factor(cargo, levels = c("Misdemeanor", "Felony")))
+
+# Se excluyen personas completas, para no dejar seguimientos a medias
+data <- data |> group_by(id) |> filter(!any(is.na(cargo))) |> ungroup()
+
+data |> group_by(cargo) |>
+  summarise(filas = n(), personas = n_distinct(id), eventos = sum(event))
+```
+
+```{r preparacion3, include=F}
+# chequear sobrelape de tiempos
+huecos <- data |> arrange(id, start) |> group_by(id) |>
+   mutate(hueco = start - lag(end)) |> ungroup() |> filter(!is.na(hueco))
+sum(huecos$hueco < 0) #7
+
+# arreglar duplicaciones y sobrelape de tiempos
+data <- data |>
+   distinct(id, start, end, .keep_all = TRUE) |>  
+   arrange(id, start, end) |>
+   group_by(id) |>
+   mutate(fin_prev = lag(cummax(as.numeric(end)), default = -Inf),
+          grupo = cumsum(start >= fin_prev)) |>    # grupo nuevo si NO se solapa
+   group_by(id, grupo) |>
+   mutate(start = min(start), end = max(end), event = max(event)) |>
+   slice(1) |>
+   ungroup() |>
+   select(-fin_prev, -grupo)
+
+# Verificar
+huecos <- data |> arrange(id, start) |> group_by(id) |>
+   mutate(hueco = start - lag(end)) |> ungroup() |> filter(!is.na(hueco))
+sum(huecos$hueco < 0)
+
+cat("Filas (intervalos):", nrow(data), "| personas:", n_distinct(data$id),
+    "| nuevos arrestos:", sum(data$event), "\n")
+
+interv <- data |> count(id, name = "intervalos")
+kable(as.data.frame(table(Intervalos = interv$intervalos)), col.names = c("Intervalos por persona", "Personas"),
+      caption = paste("Cantidad de intervalos en riesgo por persona.", fuente), booktabs=T)|>
+  kableExtra::kable_styling(
+    latex_options = "hold_position")
+```
+
+En la estructura de seguimiento, la gran mayoría de las personas (alrededor del 78 %) presenta un único intervalo y no se observan valores faltantes en las variables seleccionadas para el análisis. En la depuración se corrigieron 7 casos con solapamiento o duplicación de intervalos y se excluyeron los registros con grado de cargo ausente o en categorías de baja frecuencia, resultando una muestra final de 10.279 personas, 13.291 intervalos y 3.441 nuevos arrestos (el detalle técnico de depuración y recodificación se presenta en el apéndice).
+
+```{r include=F}
+# Las covariables deberían ser constantes dentro de cada persona
+vars_fijas <- c("age", "age_cat", "sex", "race", "priors_count", "c_charge_degree", "cargo", "decile_score", "score_factor")
+
+varian <- data |> group_by(id) |> summarise(across(all_of(vars_fijas), n_distinct), .groups = "drop")
+
+if (any(varian[vars_fijas] > 1)) message("Atención: alguna covariable cambia dentro de una misma persona.")
+```
+
+```{r preparacion4, include=F}
+# Base a nivel persona
+data_p <- data |> group_by(id) |>
+  summarise(across(all_of(vars_fijas), first),
+            tiempo = sum(end - start), event = max(event), .groups = "drop")
+cat("Personas:", nrow(data_p), "| con nuevo arresto:", sum(data_p$event), "\n")
+```
+
+```{r tabla-desc}
+data_p |> group_by(Puntaje = score_factor) |>
+  summarise(Personas = n(), Reincidentes = sum(event),
+            `% reincide` = round(100 * mean(event), 1),
+            `Edad media` = round(mean(age), 1),
+            `Antecedentes (media)` = round(mean(priors_count), 2)) |>
+  kable(caption = paste("Descripción según categoría de puntaje COMPAS.", fuente),
+        booktabs = TRUE)|>
+  kableExtra::kable_styling(
+    latex_options = "hold_position",
+    full_width = FALSE
+  )
+```
+
+Como se observa en el Cuadro \@ref(tab:tabla-desc), la proporción de personas con nuevo arresto aumenta de forma marcada al pasar de puntaje COMPAS `Low` (22,9 %) a `Medium` (42,0 %) y `High` (53,2 %), acompañándose de menor edad media y mayor promedio de antecedentes previos. Respecto de la variable raza, se conservan las categorías registradas por la fuente; sin embargo, los análisis comparativos entre grupos se concentran en las personas negras (`African-American`, 5.133) y blancas (`Caucasian`, 3.557). Aunque `Hispanic` cuenta con 937 personas, otros grupos presentan tamaños muestrales pequeños (`Asian`, 51; `Native American`, 31; `Other`, 570), lo que limita la precisión de comparaciones multirraciales y se asume como una limitación del estudio. 
+
+```{r tabla-raza, include=F}
+data_p |> group_by(Raza = race) |>
+  summarise(Personas = n(), Reincidentes = sum(event),
+            `% reincide` = round(100 * mean(event), 1)) |>
+  kable(caption = paste("Personas y nuevos arrestos por raza.", fuente), booktabs=T)|>
+  kableExtra::kable_styling(
+    latex_options = "hold_position")
+```
+
+
+# Análisis exploratorio
+
+Antes de ajustar los modelos de regresión, se explora la estructura de censura, la asociación entre el puntaje COMPAS y las covariables observables, y las curvas no paramétricas de supervivencia.
+
+## Estructura de seguimiento y covariables
+
+```{r calc-expl, include=FALSE}
+seg <- data |> group_by(id) |>
+  summarise(ultimo = max(end), ev = max(event), .groups = "drop")
+
+n_p        <- nrow(data_p)
+pct_cens   <- 100 * mean(seg$ev == 0)
+pct_1int   <- 100 * mean(table(data$id) == 1)
+cens      <- seg$ultimo[seg$ev == 0]
+cens_med  <- median(cens)
+cens_q05  <- quantile(cens, 0.05)
+cens_max  <- max(cens)
+pct_ev_1a  <- 100 * mean(seg$ev == 1 & seg$ultimo <= 365)  # opcional
+
+fit_global <- survfit(Surv(start, end, event) ~ 1, data = data, id = id)
+km <- summary(fit_global, times = c(365, 730))$surv
+
+rho_edad  <- cor(data_p$age, data_p$decile_score, method = "spearman")
+rho_prior <- cor(data_p$priors_count, data_p$decile_score, method = "spearman")
+n_cero    <- sum(data_p$priors_count == 0)
+pct_cero  <- 100 * mean(data_p$priors_count == 0)
+```
+
+```{r seguimiento, echo=FALSE, fig.height=2.6, fig.cap=paste("Distribución del fin del seguimiento según haya habido nuevo arresto.", fuente)}
+ggplot(seg, aes(ultimo, fill = factor(ev, 0:1, c("Sin nuevo arresto (censurado)", "Nuevo arresto")))) +
+  geom_histogram(bins = 40, color = "white") +
+  labs(x = "Días desde la evaluación", y = "Personas", fill = NULL) +
+  theme_minimal() + theme(legend.position = "bottom")
+```
+
+Se analizan `r format(n_p, big.mark=".")` personas, sin valores faltantes en las variables usadas. El `r round(pct_cens, 1)` % finaliza el seguimiento sin nuevo arresto (censura a la derecha). Los tiempos de censura se reparten entre el día `r round(cens_q05)` (percentil 5) y el `r cens_max`, con mediana de `r cens_med` días, mientras que los nuevos arrestos se concentran en los primeros meses (Figura \@ref(fig:seguimiento)). Este patrón es compatible con personas evaluadas en momentos distintos y un cierre común del seguimiento (censura administrativa), más que con abandonos graduales. Esto justifica modelar el tiempo hasta el evento y no una respuesta binaria.
+
+```{r covariables1, include=F}
+vars_usadas <- c("age", "sex", "race", "priors_count", "cargo", "decile_score")
+cat("Valores faltantes por variable:\n"); print(colSums(is.na(data_p[vars_usadas])))
+
+summary(data_p[c("age", "priors_count", "decile_score")])
+```
+
+```{r covariables2, echo=FALSE, fig.height=5.2, fig.cap=paste("Covariables observables y su relación con el puntaje COMPAS.", fuente)}
+data_p$age_grupo <- cut(data_p$age, c(-Inf, 24, 45, Inf),
+                        labels = c("<25", "25-45", ">45"))
+col_p <- c(Low = "#9ecae1", Medium = "#4292c6", High = "#08519c")
+tema  <- theme_minimal(base_size = 9) +
+         theme(legend.position = "bottom", legend.key.size = unit(0.3, "cm"))
+
+g1 <- ggplot(data_p, aes(age, fill = age_grupo)) +
+  geom_histogram(binwidth = 2, color = "white") +
+  scale_fill_brewer(palette = "Set2") +
+  labs(title = "Edad", x = "Años", y = "Personas", fill = NULL) + tema
+
+g2 <- ggplot(data_p, aes(factor(decile_score), fill = score_factor)) +
+  geom_bar() + scale_fill_manual(values = col_p) +
+  labs(title = "Decil COMPAS", x = "Decil", y = NULL, fill = NULL) + tema
+
+g3 <- ggplot(subset(data_p, priors_count > 0), aes(priors_count)) +
+  geom_histogram(binwidth = 1, fill = "grey60", color = "white") +
+  annotate("text", x = Inf, y = Inf, hjust = 1.05, vjust = 1.5, size = 3,
+           label = paste0("Sin antecedentes: ", n_cero, " (", round(pct_cero), " %)")) +
+  labs(title = "Antecedentes (> 0)", x = "Cantidad", y = NULL) + tema
+
+g4 <- ggplot(data_p, aes(score_factor, age, fill = score_factor)) +
+  geom_boxplot(show.legend = FALSE) + scale_fill_manual(values = col_p) +
+  labs(title = "Edad según puntaje", x = "Puntaje", y = "Años") + tema
+
+g5 <- ggplot(data_p, aes(score_factor, priors_count, fill = score_factor)) +
+  geom_boxplot(show.legend = FALSE) + scale_fill_manual(values = col_p) +
+  scale_y_continuous(trans = "log1p", breaks = c(0, 1, 3, 10, 30)) +
+  labs(title = "Antecedentes según puntaje", x = "Puntaje", y = "Cantidad (escala log)") + tema
+
+grid.arrange(g1, g2, g3, g4, g5, ncol = 3)
+```
+
+
+La edad es asimétrica a la derecha, el decil decrece con el puntaje y los antecedentes se concentran en valores bajos (`r round(pct_cero)` % no tiene ninguno). El decil se asocia de forma negativa con la edad ($\rho$ = `r round(rho_edad, 2)`) y positiva con los antecedentes ($\rho$ = `r round(rho_prior, 2)`) (Figura \@ref(fig:covariables2)). Esto anticipa la colinealidad parcial del modelo 3. A partir de la distribución sesgada de los antecedentes se prueba `log(1 + antecedentes)` en la sección 6.
+
+La probabilidad global de no reincidir es `r round(100*km[1], 1)` % al año y `r round(100*km[2], 1)` % a los dos años (KM global en el Apéndice, Figura A1).
+
+
+# Resultados
+
+## Asociación entre el puntaje y el tiempo hasta el nuevo arresto
+
+```{r}
+# Kaplan-Meier por categoría de puntaje. Se usa id = id para que los intervalos
+# de una misma persona se traten como una sola trayectoria.
+fit_km <- survfit(Surv(start, end, event) ~ score_factor, data = data, id = id)
+
+# survdiff() no admite datos en formato start/end. El test de score de un Cox con
+# la misma variable es equivalente al log-rank, y de ahí sale el p-valor del gráfico.
+cox_cat <- coxph(Surv(start, end, event) ~ score_factor, data = data)
+p_lr    <- summary(cox_cat)$sctest["pvalue"]
+p_txt   <- ifelse(p_lr < 0.001, "Log-rank: p < 0,001",
+                  paste("Log-rank: p =", round(p_lr, 3)))
+```
+
+```{r km-score, fig.width=5, fig.height=3, fig.cap=paste("Curvas de Kaplan-Meier del tiempo hasta nuevo arresto según categoría de puntaje COMPAS.", fuente)}
+ggsurvplot(fit_km, data = data, conf.int = TRUE, censor = FALSE,
+           pval = p_txt, size = 0.6, conf.int.alpha = 0.25,
+           break.time.by = 200, ylim = c(0, 1),
+           xlab = "Días desde la evaluación", 
+           ylab = "Probabilidad de no reincidir",
+           legend.title = "Puntaje", legend.labs = levels(data$score_factor),
+           palette = c("#9ecae1", "#4292c6", "#08519c"))$plot
+```
+
+```{r m1 }
+# Modelo 1: el decil entra como variable continua, así que hay una sola razón de
+# riesgo por cada punto adicional del puntaje.
+modelo_score <- coxph(Surv(start, end, event) ~ decile_score, data = data)
+s1    <- summary(modelo_score)
+hr1   <- s1$conf.int["decile_score", c("exp(coef)", "lower .95", "upper .95")]
+c1    <- s1$concordance[1]
+
+# Supuesto de riesgos proporcionales: p-valor global del test de Schoenfeld
+p_ph1 <- cox.zph(modelo_score)$table["GLOBAL", "p"]
+n_ev  <- sum(data$event)
+```
+
+
+Las curvas de Kaplan-Meier se separan desde los primeros meses y se ordenan según la categoría de puntaje (Figura \@ref(fig:km-score); `r p_txt`). En el modelo 1, cada punto adicional del decil se asocia con una razón de riesgo de `r round(hr1[1], 2)` (IC 95 %: `r round(hr1[2], 2)`–`r round(hr1[3], 2)`), es decir, un riesgo instantáneo de nuevo arresto `r round(100 * (hr1[1] - 1))` % mayor por punto.
+
+El supuesto de riesgos proporcionales no se rechaza (p = `r round(p_ph1, 3)`). Con `r format(n_ev, big.mark = ".")` eventos, el test tiene potencia para detectar desvíos pequeños, así que que no rechace es una señal más favorable al supuesto que la que obtendríamos con una muestra de 300 personas, donde la falta de rechazo podría deberse a poca potencia. Igualmente, un test que no rechaza no demuestra el supuesto: por eso se complementa con el gráfico de los residuos de Schoenfeld (Apéndice C).
+
+
+```{r ph1, include=F}
+#Supuesto de riesgos proporcionales (modelo 1)
+chequear_ph(modelo_score, "Test de riesgos proporcionales, modelo 1.")
+
+plot(cox.zph(modelo_score))
+```
+
+## Desempeño de las variables observables
+
+El modelo 2 usa solo las variables disponibles antes de la evaluación (edad, sexo, antecedentes y tipo de cargo). Sirve de comparación para el puntaje: si estas variables ordenan el riesgo al menos tan bien como el puntaje solo, el puntaje sería en buena parte un resumen de información ya disponible (H2).
+
+```{r m2-base, include=F}
+# Punto de partida: antecedentes y edad en su escala original
+modelo_cov_lin <- coxph(Surv(start, end, event) ~ age + sex + priors_count + cargo, data = data)
+summary(modelo_cov_lin)
+aic_lin <- AIC(modelo_cov_lin)
+c_lin   <- summary(modelo_cov_lin)$concordance[1]
+```
+
+### Forma funcional de los antecedentes y la edad
+
+Se parte de un modelo con la edad y los antecedentes sin transformar. Los residuos martingala del modelo sin cada variable, contra esa variable, permiten ver si la relación con el riesgo es lineal (Apéndice C). En los antecedentes la curva no es una recta: el riesgo crece rápido con los primeros antecedentes y luego se aplana. En la edad no se observa una curvatura marcada.
+
+```{r ff2, fig.height = 4, include=F}
+par(mfrow = c(1, 2), mar = c(5, 4, 3, 1))
+forma_funcional("age", data)
+forma_funcional("priors_count", data)
+forma_funcional("priors_count", data, log1p, "log(1 + priors_count)")
+```
+
+```{r m2-prior, include=F}
+# Los antecedentes pasan a log(1 + antecedentes). El modelo anterior y este no están
+# anidados, así que se comparan por AIC y concordancia, no por razón de verosimilitud.
+modelo_cov_2 <- coxph(Surv(start, end, event) ~ age + sex + log(1 + priors_count) + cargo,
+                      data = data)
+summary(modelo_cov_2)
+aic_log <- AIC(modelo_cov_2)
+c2      <- summary(modelo_cov_2)$concordance[1]
+```
+
+Con `log(1 + antecedentes)` el AIC baja de `r format(round(aic_lin, 1), scientific = FALSE)` a `r format(round(aic_log, 1), scientific = FALSE)` y la concordancia sube de `r round(c_lin, 3)` a `r round(c2, 3)`, por lo que esta es la forma que se usa en los siguientes modelos.
+
+```{r m2-edad,}
+# Edad: lineal frente a un spline (splines::ns, 3 gl). El modelo lineal está contenido
+# en el del spline, así que acá sí sirve la prueba de razón de verosimilitud.
+modelo_cov_spl <- coxph(Surv(start, end, event) ~ splines::ns(age, 3) + sex +
+                          log(1 + priors_count) + cargo, data = data)
+lr_edad <- anova(modelo_cov_2, modelo_cov_spl)
+p_edad  <- lr_edad$`Pr(>|Chi|)`[2]
+aic_spl <- AIC(modelo_cov_spl)
+c_spl   <- summary(modelo_cov_spl)$concordance[1]
+```
+
+Para la edad, el spline mejora el ajuste (p `r ifelse(p_edad < 0.001, "< 0,001", paste("=", round(p_edad, 3)))`; AIC `r format(round(aic_spl, 1), scientific = FALSE)` frente a `r format(round(aic_log, 1), scientific = FALSE)`), pero la concordancia cambia solamnete (`r round(c_spl, 3) - round(c2, 3)`). Se mantiene la edad lineal por simplicidad e interpretabilidad.
+
+### Resultados del modelo 2
+
+```{r m2-final}
+s2    <- summary(modelo_cov_2)
+ci2   <- s2$conf.int  
+p_ph2 <- cox.zph(modelo_cov_2)$table["GLOBAL", "p"]
+```
+
+```{r tabla-m2,}
+tabla_hr(modelo_cov_2, "Modelo 2 (variables observables): razones de riesgo.")
+```
+
+```{r ph2, include=F}
+chequear_ph(modelo_cov_2, "Test de riesgos proporcionales, modelo 2.")
+```
+
+El riesgo disminuye con la edad (razón de riesgo por año `r round(ci2["age", 1], 3)`; IC 95 %: `r round(ci2["age", 3], 3)`–`r round(ci2["age", 4], 3)`) y aumenta con los antecedentes (`r round(ci2["log(1 + priors_count)", 1], 2)` por unidad de `log(1 + antecedentes)`; IC 95 %: `r round(ci2["log(1 + priors_count)", 3], 3)`–`r round(ci2["log(1 + priors_count)", 4], 2)`). Los hombres presentan un riesgo `r round(100 * (ci2["sexMale", 1] - 1))` % mayor que las mujeres. El tipo de cargo muestra una asociación pequeña (`r round(ci2["cargoFelony", 1], 2)`; IC 95 %: `r round(ci2["cargoFelony", 3], 3)`–`r round(ci2["cargoFelony", 4], 2)`). Tampoco aquí se rechaza el supuesto de riesgos proporcionales (p global = `r round(p_ph2, 3)`; Apéndice C).
+
+```{r m2-step, echo=FALSE}
+# Ampliación con otras variables observables (antecedentes juveniles).
+m_full <- coxph(Surv(start, end, event) ~ age + sex + log(1 + priors_count) + cargo +
+                  juv_fel_count + juv_misd_count + juv_other_count, data = data)
+m_step <- step(m_full, direction = "backward", trace = 0)
+extra  <- setdiff(attr(terms(m_step), "term.labels"), attr(terms(modelo_cov_2), "term.labels"))
+```
+
+Como comprobación, se buscó evaluar si el modelo 2 base podía estar sobreestimando el aporte del puntaje COMPAS por incluir únicamente cuatro variables (edad, sexo, antecedentes y tipo de cargo). Dado que la base cuenta con otras variables observables que también podrían explicar el resultado, se amplió el conjunto de predictores candidatos y se aplicó una selección hacia atrás basada en el AIC. A partir de este procedimiento, se agregaron `r paste(extra, collapse = ", ")`. Sin embargo, su incorporación tuvo un efecto limitado y no cambió de forma importante los demás coeficientes ni las conclusiones principales (Apéndice D). Por este motivo, se mantiene en el cuerpo principal la versión más sencilla del modelo 2, con las cuatro variables originales.
+
+
+
+
+## Aporte del puntaje una vez controladas las variables observables
+
+El modelo 3 agrega el puntaje al modelo 2. Si el puntaje solo resumiera la edad, los antecedentes, el sexo y el tipo de cargo, su coeficiente debería acercarse a 1 y el ajuste casi no mejorar. Si captura algo más, ese aporte debería verse en la razón de riesgo y en la verosimilitud (H3).
+
+```{r m3}
+# Modelo 3: modelo 2 más el decil continuo.
+m_both <- coxph(Surv(start, end, event) ~ age + sex + log(1 + priors_count) + cargo + decile_score,
+                data = data)
+s3    <- summary(m_both)
+ci3   <- s3$conf.int
+hr3   <- ci3["decile_score", c("exp(coef)", "lower .95", "upper .95")]
+c3    <- s3$concordance[1]
+p_ph3 <- cox.zph(m_both)$table["GLOBAL", "p"]
+
+lr_23  <- anova(modelo_cov_2, m_both)
+chi_23 <- lr_23$Chisq[2]
+gl_23  <- lr_23$Df[2]
+p_23   <- lr_23$`Pr(>|Chi|)`[2]
+```
+
+```{r tabla-m3}
+tabla_hr(m_both, "Modelo 3 (variables observables y puntaje): razones de riesgo.")
+```
+
+```{r ph3, include=F}
+chequear_ph(m_both, "Test de riesgos proporcionales, modelo 3.")
+```
+
+### Aporte del puntaje
+
+Al agregar el puntaje, la prueba de razón de verosimilitud rechaza que no aporte ($\chi^2$ = `r round(chi_23, 1)`, `r gl_23` gl, p `r ifelse(p_23 < 0.001, "< 0,001", paste("=", round(p_23, 3)))`). La razón de riesgo del puntaje, ajustada por las variables observables, es `r round(hr3[1], 2)` por punto de decil (IC 95 %: `r round(hr3[2], 2)`–`r round(hr3[3], 2)`), frente a `r round(hr1[1], 2)` en el modelo 1. El supuesto de riesgos proporcionales tampoco se rechaza en este modelo (p global = `r round(p_ph3, 3)`; Apéndice C).
+
+```{r tabla-modelos,}
+# Comparacion
+modelos <- list(modelo_score, modelo_cov_2, m_both)
+tabla_modelos <- data.frame(
+  Modelo = c("1: solo puntaje", "2: variables observables", "3: ambos"),
+  Parámetros = sapply(modelos, function(m) length(coef(m))),
+  `Log-verosimilitud` = sapply(modelos, function(m) round(m$loglik[2], 1)),
+  AIC = sapply(modelos, function(m) round(AIC(m), 1)),
+  Concordancia = sapply(modelos, function(m) round(summary(m)$concordance[1], 3)),
+  check.names = FALSE
+)
+kable(tabla_modelos, caption = paste("Comparación de los tres modelos de Cox (misma muestra).", fuente), booktabs = TRUE)|>
+  kableExtra::kable_styling(
+    latex_options = "hold_position")
+```
+
+## Comparación con bosques aleatorios de supervivencia
+
+Para evaluar si una relación más flexible mejora la predicción, se ajustaron bosques aleatorios de supervivencia con las mismas variables que los modelos 2 y 3. La base se dividió al azar en entrenamiento (70 %) y prueba (30 %) a nivel de persona, y todos los modelos se evaluaron en la muestra de prueba con el índice de concordancia. Como el bosque no admite datos en formato `start/end`, todos los modelos de esta sección se ajustaron sobre la base agregada por persona (tiempo total en riesgo y ocurrencia del evento), por lo que sus valores no coinciden exactamente con los de las secciones anteriores.
+
+```{r ml-split,}
+set.seed(2026)
+idx <- sample(nrow(data_p), size = round(0.7 * nrow(data_p)))
+tr  <- data_p[idx, ]
+te  <- data_p[-idx, ]
+
+# Fórmulas: modelos 1, 2 y 3
+f_score <- Surv(tiempo, event) ~ decile_score
+f_cov   <- Surv(tiempo, event) ~ age + sex + log(1 + priors_count) + cargo
+f_both  <- Surv(tiempo, event) ~ age + sex + log(1 + priors_count) + cargo + decile_score
+```
+
+```{r ml-fit, cache=T}
+# Cox en entrenamiento
+cox_s <- coxph(f_score, data = tr)
+cox_c <- coxph(f_cov,   data = tr)
+cox_b <- coxph(f_both,  data = tr)
+
+# Bosques en entrenamiento
+rsf_c <- rfsrc(f_cov,  data = tr, ntree = 500, importance = "permute", seed = -2026)
+rsf_b <- rfsrc(f_both, data = tr, ntree = 500, importance = "permute", seed = -2026)
+```
+
+```{r ml-pred, }
+# Riesgo predicho
+riesgos <- list(
+  "Cox: solo puntaje"          = predict(cox_s, te, type = "lp"),
+  "Cox: observables"           = predict(cox_c, te, type = "lp"),
+  "Cox: observables + puntaje" = predict(cox_b, te, type = "lp"),
+  "Bosque: observables"        = predict(rsf_c, te)$predicted,
+  "Bosque: observables + puntaje" = predict(rsf_b, te)$predicted
+)
+
+# Concordancia: riesgo mayor debería implicar un tiempo menor (reverse = TRUE)
+cidx <- function(riesgo, datos) {
+  concordance(Surv(tiempo, event) ~ riesgo, data = cbind(datos, riesgo = riesgo),
+              reverse = TRUE)$concordance
+}
+conc_obs <- sapply(riesgos, cidx, datos = te)
+```
+
+```{r ml-boot, cache=T}
+# IC por bootstrap
+set.seed(1)
+B <- 1000
+boot <- replicate(B, {
+  i <- sample(nrow(te), replace = TRUE)
+  sapply(riesgos, function(r) cidx(r[i], te[i, ]))
+})
+
+tabla_conc <- data.frame(
+  Modelo        = names(riesgos),
+  Concordancia  = round(conc_obs, 3),
+  `IC95 inf`    = round(apply(boot, 1, quantile, 0.025), 3),
+  `IC95 sup`    = round(apply(boot, 1, quantile, 0.975), 3),
+  check.names = FALSE, row.names = NULL
+)
+```
+
+```{r tab-ml-boot, results='asis'}
+kable(tabla_conc, 
+      caption = paste("Concordancia en la muestra de prueba, con IC 95 \\% por bootstrap.", fuente), 
+      booktabs = TRUE)|>
+  kableExtra::kable_styling(
+    latex_options = "hold_position")
+```
+
+En la muestra de prueba (n = `r nrow(te)` personas), el modelo de Cox con las variables observables alcanza una concordancia de `r round(conc_obs["Cox: observables"], 3)`, el de Cox con observables y puntaje `r round(conc_obs["Cox: observables + puntaje"], 3)` y el de solo puntaje `r round(conc_obs["Cox: solo puntaje"], 3)` (Cuadro \@ref(tab:tab-ml-boot)). Los bosques alcanzan `r round(conc_obs["Bosque: observables"], 3)` con las variables observables y `r round(conc_obs["Bosque: observables + puntaje"], 3)` con observables y puntaje.
+
+
+```{r ml-dif}
+# Diferencia de concordancia
+dif <- function(a, b) {
+  d <- boot[a, ] - boot[b, ]
+  c(Diferencia = unname(conc_obs[a] - conc_obs[b]),
+    `IC95 inf` = unname(quantile(d, 0.025)), `IC95 sup` = unname(quantile(d, 0.975)))
+}
+tabla_dif <- round(rbind(
+  "Cox observables vs Cox puntaje"                = dif(2, 1),
+  "Cox observables + puntaje vs Cox observables"  = dif(3, 2),
+  "Bosque observables vs Cox observables"         = dif(4, 2),
+  "Bosque obs. + puntaje vs Cox obs. + puntaje"   = dif(5, 3)
+), 3)
+```
+
+
+```{r tab-ml-dif, results='asis'}
+kable(tabla_dif, format = "latex",, caption = paste("Diferencias de concordancia en la muestra de prueba (IC 95 \\% por bootstrap).", fuente), booktabs=T)|>
+  kableExtra::kable_styling(
+    latex_options = "hold_position")
+```
+
+La diferencia entre el Cox con observables y puntaje y el Cox con observables es de `r tabla_dif[2, 1]` (IC 95 %: `r tabla_dif[2, 2]` a `r tabla_dif[2, 3]`). La diferencia entre el bosque y el Cox con las mismas variables es de `r tabla_dif[3, 1]` (IC 95 %: `r tabla_dif[3, 2]` a `r tabla_dif[3, 3]`) para las observables, y de `r tabla_dif[4, 1]` (IC 95 %: `r tabla_dif[4, 2]` a `r tabla_dif[4, 3]`) al agregar el puntaje (Cuadro \@ref(tab:tab-ml-dif)).
+
+```{r importancia, fig.cap = paste("Importancia de variables en el bosque con variables observables y puntaje.", fuente), include=F}
+barplot(sort(rsf_b$importance), horiz = TRUE, las = 1, xlab = "Importancia (permutación)")
+imp <- sort(rsf_b$importance, decreasing = TRUE)
+```
+
+En el bosque con observables y puntaje, la variable con mayor importancia por permutación es `r names(imp)[1]`, seguida de `r names(imp)[2]` y `r names(imp)[3]` (Apéndice F).
+
+
+## Puntaje, riesgo y errores de clasificación según raza
+
+Esta sección compara a las dos categorías más numerosas de la base, personas afroamericanas (`African-American`) y blancas (`Caucasian`), para que las estimaciones sean estables. Primero se examina si la relación entre el puntaje y el tiempo hasta el nuevo arresto difiere entre ambos grupos; luego se describe la distribución del puntaje y los errores de clasificación a un horizonte fijo, y por último la capacidad predictiva en la muestra de prueba por grupo. La raza no entra como predictor en los modelos 1 a 3: se usa solo para este contraste.
+
+```{r raza-base,}
+grupos <- c("African-American", "Caucasian")
+d2 <- data |> filter(race %in% grupos) |> mutate(race = droplevels(race))
+```
+
+Las curvas de supervivencia diversificadas por grupo racial se pueden ver en el Apéndice G.
+
+### Relación entre puntaje y riesgo por grupo
+
+```{r raza-modelo, echo=FALSE}
+# Modelo de equidad (inferencial)
+# Decil centrado en su mínimo: así el efecto de raza se lee en el puntaje más bajo.
+d2$decil0 <- d2$decile_score - 1
+f_ctrl <- Surv(start, end, event) ~ age + sex + log(1 + priors_count) + cargo
+
+m_main <- coxph(update(f_ctrl, . ~ . + race + decil0), data = d2)
+m_int  <- coxph(update(f_ctrl, . ~ . + race * decil0), data = d2)
+lr_int <- anova(m_main, m_int)
+p_int  <- lr_int$`Pr(>|Chi|)`[2]
+
+# Razón de riesgo por punto de decil en cada grupo. Para African-American es la suma del
+# efecto base y de la interacción, así que el IC se obtiene con la matriz de varianzas.
+b <- coef(m_int); V <- vcov(m_int)
+nm_int <- "raceAfrican-American:decil0"
+hr_cauc <- exp(b["decil0"])
+est_aa  <- b["decil0"] + b[nm_int]
+se_aa   <- sqrt(V["decil0", "decil0"] + V[nm_int, nm_int] + 2 * V["decil0", nm_int])
+hr_aa   <- exp(est_aa)
+ic_aa   <- exp(est_aa + c(-1, 1) * 1.96 * se_aa)
+ci_cauc <- exp(confint(m_int)["decil0", ])
+ci_int  <- exp(confint(m_int)[nm_int, ])
+
+# Misma comparación con el puntaje en categorías oficiales
+m_main_c <- coxph(update(f_ctrl, . ~ . + race + score_factor), data = d2)
+m_int_c  <- coxph(update(f_ctrl, . ~ . + race * score_factor), data = d2)
+p_int_c  <- anova(m_main_c, m_int_c)$`Pr(>|Chi|)`[2]
+
+# Riesgos proporcionales en el modelo con interacción
+z_int <- cox.zph(m_int)$table
+```
+
+```{r, include=F}
+chequear_ph(m_int, "Test de riesgos proporcionales, modelo de equidad (decil continuo).")
+```
+
+
+Con el puntaje continuo, la razón de riesgo por punto de decil es `r round(hr_cauc, 2)` (IC 95 %: `r round(ci_cauc[1], 2)`–`r round(ci_cauc[2], 2)`) en personas blancas y `r round(hr_aa, 2)` (IC 95 %: `r round(ic_aa[1], 2)`–`r round(ic_aa[2], 2)`) en personas afroamericanas. El cociente entre ambas es `r round(exp(b[nm_int]), 2)` (IC 95 %: `r round(ci_int[1], 2)`–`r round(ci_int[2], 2)`), y la prueba de razón de verosimilitud de la interacción da p `r ifelse(p_int < 0.001, "< 0,001", paste("=", round(p_int, 3)))`. Con el puntaje en categorías, la prueba de la interacción da p `r ifelse(p_int_c < 0.001, "< 0,001", paste("=", round(p_int_c, 3)))` (Apéndice G). En el modelo con interacción el test de riesgos proporcionales da p = `r round(z_int["GLOBAL", "p"], 3)` global y p = `r round(z_int["race", "p"], 3)` para el término de raza (Apéndice C).
+
+### Distribución, reincidencia a dos años y errores de clasificación
+
+Para las tablas siguientes se fija un horizonte de 2 años (730 días). Se incluyen las personas que reincidieron dentro de ese plazo o que fueron seguidas al menos 730 días; quienes salen del seguimiento antes sin reincidir no se pueden clasificar y se excluyen. Se define "riesgo alto" como puntaje Medium o High, el criterio usado por ProPublica.
+
+```{r raza-p2, }
+ult <- data |> group_by(id) |> summarise(ultimo = max(end), .groups = "drop")
+p2 <- data_p |> left_join(ult, by = "id") |>
+  filter(race %in% grupos, event == 1 | ultimo >= 730) |>
+  mutate(race = droplevels(race),
+         reincide2 = event == 1 & ultimo <= 730,
+         alto = score_factor != "Low")
+
+# Porcentaje con intervalo de confianza de Wilson (prop.test sin corrección de continuidad)
+pct_ic <- function(x, n) {
+  ci <- prop.test(x, n, correct = FALSE)$conf.int
+  paste0(format(round(100 * x / n, 1), nsmall = 1), " (",
+         format(round(100 * ci[1], 1), nsmall = 1), "–",
+         format(round(100 * ci[2], 1), nsmall = 1), ")")
+}
+```
+
+```{r tabla-dist, include=F}
+# Distribución del puntaje dentro de cada grupo (% por fila)
+dist <- 100 * prop.table(table(Raza = p2$race, Puntaje = p2$score_factor), 1)
+kable(round(dist, 1), caption = paste("Distribución del puntaje COMPAS por raza (\\%).", fuente), booktabs = TRUE)|>
+  kableExtra::kable_styling(
+    latex_options = "hold_position")
+```
+
+```{r ap-tabla-raza}
+# Distribución del puntaje, reincidencia a 2 años por nivel y errores, en un solo cuadro
+d_dist  <- 100 * prop.table(table(p2$race, p2$score_factor), 1)
+d_reinc <- 100 * tapply(p2$reincide2, list(p2$race, p2$score_factor), mean)
+d_err   <- p2 %>% group_by(race) %>%
+  summarise(FP = 100 * mean(alto[!reincide2]), FN = 100 * mean(!alto[reincide2]),
+            Base = 100 * mean(reincide2), .groups = "drop")
+
+tab_raza <- cbind(round(d_dist, 1), round(d_reinc, 1), round(as.matrix(d_err[, -1]), 1))
+rownames(tab_raza) <- levels(p2$race)
+
+kable(tab_raza, booktabs=T,
+      col.names = c("Low", "Medium", "High", "Low", "Medium", "High", "Falsos pos.", "Falsos neg.", "Reincide"),
+      caption = paste("Puntaje COMPAS, reincidencia a 2 años y errores de clasificación por raza (riesgo alto = Medium o High).", fuente)) %>%
+  kableExtra::add_header_above(c(" " = 1, "Distribución del puntaje (%)" = 3,
+                                 "Reincide a 2 años por puntaje (%)" = 3,
+                                 "Errores y reincidencia (%)" = 3)) %>%
+  kableExtra::kable_styling(latex_options = c("hold_position", "scale_down"))
+```
+
+
+```{r raza-nums, }
+# Cifras para el texto
+f <- function(g) p2 |> filter(race == g) |> summarise(
+  fp = 100 * mean(alto[!reincide2]), fn = 100 * mean(!alto[reincide2]),
+  base = 100 * mean(reincide2), alto_pct = 100 * mean(alto))
+fa <- f("African-American"); fc <- f("Caucasian")
+
+# Reincidencia a 2 años en el nivel Low, por grupo, con IC de Wilson
+low <- p2 |> filter(score_factor == "Low") |> group_by(race) |>
+  summarise(x = sum(reincide2), n = n(), .groups = "drop")
+
+low_aa <- 100 * low$x[low$race == "African-American"] / low$n[low$race == "African-American"]
+low_c  <- 100 * low$x[low$race == "Caucasian"]        / low$n[low$race == "Caucasian"]
+
+ic_aa <- 100 * prop.test(low$x[low$race == "African-American"], low$n[low$race == "African-American"],
+                         correct = FALSE)$conf.int
+ic_c  <- 100 * prop.test(low$x[low$race == "Caucasian"], low$n[low$race == "Caucasian"],
+                         correct = FALSE)$conf.int
+solapan <- ic_aa[1] <= ic_c[2] && ic_c[1] <= ic_aa[2]   # FALSE = los intervalos no se solapan
+```
+
+Entre las `r format(nrow(p2), big.mark = ".")` personas con horizonte de 2 años observable, el `r round(fa$alto_pct)` % de las afroamericanas y el `r round(fc$alto_pct)` % de las blancas recibió puntaje Medium o High (Cuadro \@ref(tab:ap-tabla-raza)). La reincidencia a 2 años dentro de cada nivel de puntaje es similar entre grupos en Medium y High; en Low es mayor en personas afroamericanas (`r round(low_aa, 1)` % frente a `r round(low_c, 1)` %), con intervalos de confianza que no se solapan (Apéndice G, Cuadro \@ref(tab:tabla-calib)). El porcentaje de falsos positivos es `r round(fa$fp, 1)` % en personas afroamericanas y `r round(fc$fp, 1)` % en blancas, y el de falsos negativos es `r round(fa$fn, 1)` % y `r round(fc$fn, 1)` %, respectivamente. La reincidencia observada a 2 años es `r round(fa$base, 1)` % y `r round(fc$base, 1)` %.
+
+
+### Capacidad predictiva por grupo
+
+
+```{r conc-raza-obs, echo=FALSE}
+# Concordancia en la muestra de prueba dentro de cada grupo (se reutilizan los riesgos de 6.4)
+conc_raza_obs <- sapply(grupos, function(g) {
+  k <- which(te$race == g)
+  sapply(riesgos, function(r) cidx(r[k], te[k, ]))
+})
+```
+
+En la muestra de prueba, la concordancia de los cinco modelos fue similar en ambos grupos: entre `r round(min(conc_raza_obs[, "African-American"]),3)` y `r round(max(conc_raza_obs[, "African-American"]),3)` en personas afroamericanas y entre `r round(min(conc_raza_obs[, "Caucasian"]),3)` y `r round(max(conc_raza_obs[, "Caucasian"]),3)` en blancas, con intervalos de confianza que se solapan en todos los casos (Apéndice G, Cuadro \@ref(tab:ap-conc-raza)).
+
+## Estabilidad de los resultados con muestras pequeñas
+
+Los análisis del curso suelen trabajar con bases de unos cientos de personas, mientras que esta base tiene `r format(length(unique(data$id)), big.mark = ".")`. Para ver qué cambia con una muestra menor, se repitió 500 veces el análisis de la sección 6.3 sobre subconjuntos aleatorios de personas, de 100, 300 y 1.000. Cada subconjunto se tomó sin reposición de la base completa y se ajustaron los modelos 2 y 3 con la especificación final. Se registró la razón de riesgo del puntaje con su IC, el p-valor de la prueba de razón de verosimilitud al agregar el puntaje al modelo 2, y el cambio en la concordancia. La estimación de la base completa (modelo 3, sección 6.3) se usa como valor de referencia, no como valor verdadero.
+
+```{r sim, cache=TRUE}
+# En cada réplica se elige una muestra de personas (no de filas, para no partir a nadie),
+# se ajustan los modelos 2 y 3 y se guardan los resultados del puntaje.
+set.seed(2026)
+ids <- unique(data$id)
+hr_ref <- unname(exp(coef(m_both)["decile_score"]))   # valor de referencia: base completa
+
+una_muestra <- function(n) {
+  d  <- data[data$id %in% sample(ids, n), ]
+  m2 <- coxph(Surv(start, end, event) ~ age + sex + log(1 + priors_count) + cargo, data = d)
+  m3 <- coxph(Surv(start, end, event) ~ age + sex + log(1 + priors_count) + cargo + decile_score, data = d)
+  ci <- summary(m3)$conf.int["decile_score", ]
+  c(hr   = ci[[1]], inf = ci[[3]], sup = ci[[4]],
+    p_lr = anova(m2, m3)$`Pr(>|Chi|)`[2],
+    dc   = summary(m3)$concordance[[1]] - summary(m2)$concordance[[1]],
+    ev   = sum(d$event))
+}
+
+R <- 500
+sim <- lapply(c(100, 300, 1000), function(n) {
+  suppressWarnings(t(replicate(R, una_muestra(n))))   # se silencian avisos de convergencia en muestras chicas
+})
+names(sim) <- c(100, 300, 1000)
+```
+
+```{r sim-tabla, cache=T}
+# Resumen por tamaño de muestra
+resumen <- t(sapply(sim, function(s) c(
+  `Potencia (%)`  = 100 * mean(s[, "p_lr"] < 0.05),
+  `HR mediana`    = median(s[, "hr"]),
+  `Ancho IC`      = median(s[, "sup"] - s[, "inf"]),
+  `Cobertura (%)` = 100 * mean(s[, "inf"] <= hr_ref & s[, "sup"] >= hr_ref),
+  `Eventos`       = median(s[, "ev"]))))
+
+kable(data.frame(Personas = rownames(resumen), round(resumen, 2), check.names = FALSE),
+      row.names = FALSE, booktabs=T,
+      caption = paste("Modelo 3 en 500 muestras por tamaño (potencia: rechazo de la prueba de razón de verosimilitud al 5 \\%).", fuente)) %>%
+  kableExtra::kable_styling(latex_options = "hold_position")
+```
+
+La potencia de la prueba de razón de verosimilitud para el aporte del puntaje, estimada como la proporción de réplicas en que rechaza al 5 %, es de `r round(resumen["100", "Potencia (%)"], 1)` %, `r round(resumen["300", "Potencia (%)"], 1)` % y `r round(resumen["1000", "Potencia (%)"], 1)` % con 100, 300 y 1.000 personas (medianas de `r round(resumen["100", "Eventos"])`, `r round(resumen["300", "Eventos"])` y `r round(resumen["1000", "Eventos"])` eventos; Cuadro \@ref(tab:sim-tabla)). La razón de riesgo mediana del puntaje es `r round(resumen["300", "HR mediana"],3)` con 300 personas (referencia en la base completa: `r round(hr_ref,3)`), y el IC 95 % tiene un ancho mediano de `r round(resumen["300", "Ancho IC"],2)`. El IC contiene la estimación de la base completa en `r round(resumen["100", "Cobertura (%)"], 1)` %, `r round(resumen["300", "Cobertura (%)"], 1)` % y `r round(resumen["1000", "Cobertura (%)"], 1)` % de las réplicas (100, 300 y 1.000 personas).
+
+
+# Discusión y alcance de los resultados
+
+**Qué muestran los resultados.** El puntaje COMPAS se asocia de forma creciente con el riesgo de nuevo arresto (razón de riesgo de `r round(hr1[1], 2)` por punto de decil), lo que es consistente con H1. Sin embargo, la edad, los antecedentes, el sexo y el tipo de cargo, sin el puntaje, ordenan el riesgo al menos tan bien: la concordancia es de `r round(c2,3)` frente a `r round(c1,3)` en la base completa y, en la muestra de prueba, la diferencia es de `r round(tabla_dif[1, 1],3)` (IC 95 %: `r round(tabla_dif[1, 2])` a `r round(tabla_dif[1, 3],3)`), lo que es compatible con H2. Al agregar el puntaje el ajuste mejora ($\chi^2$ = `r round(chi_23, 1)`, `r gl_23` gl), pero la concordancia cambia solo en `r round(c3 - c2,3)` y la razón de riesgo del puntaje baja a `r round(hr3[1], 3)` por punto. Esto es compatible con H3 en el sentido de que existe un aporte adicional, pero es pequeño.
+
+**Por qué el aporte es pequeño.** El puntaje comparte información con las covariables: se asocia de forma negativa con la edad ($\rho$ = `r round(rho_edad, 2)`) y positiva con los antecedentes ($\rho$ = `r round(rho_prior, 2)`), y por eso su coeficiente cae al controlarlas y no debe leerse como un efecto independiente. El aporte residual puede deberse a información que el puntaje incorpora y que no está en la base (Angwin et al., 2016) o a una combinación de las mismas variables que el modelo de Cox no captura. Además, con `r n_ev` eventos la prueba de razón de verosimilitud detecta diferencias pequeñas, de modo que el rechazo no equivale a un aporte sustantivo.
+
+**Cox frente a aprendizaje automático.** Los bosques de supervivencia no superaron a los modelos de Cox con las mismas variables: las diferencias de concordancia en la muestra de prueba fueron de `r round(tabla_dif[3, 1],3)` (variables observables) y `r round(tabla_dif[4, 1],3)` (observables y puntaje), con intervalos que no incluyen el cero. Esto es compatible con que la relación entre las covariables y el riesgo esté bien aproximada por el modelo semiparamétrico con la forma funcional elegida. El resultado se limita a un algoritmo con parámetros por defecto, una sola partición de la base y una medida que evalúa ordenamiento y no calibración; los intervalos reflejan la variabilidad de la muestra de prueba, no la de la partición.
+
+**Puntaje, riesgo y raza (H4).** La relación entre el puntaje y el riesgo es similar en ambos grupos: el cociente de razones de riesgo por punto de decil es `r round(exp(b[nm_int]),2)` (IC 95 %: `r round(ci_int[1],2)`–`r round(ci_int[2],2)`; p = `r round(p_int,3)`). Esto no demuestra que no haya diferencias: el intervalo es compatible con una asociación algo menor en personas afroamericanas, y el test de riesgos proporcionales para el término de raza queda en el límite (p = `r round(z_int["race", "p"],3)`), por lo que no se descarta un efecto de raza que cambie con el tiempo y que no se exploró. Descriptivamente, las personas afroamericanas reciben puntaje Medium o High con más frecuencia (`r round(fa$alto_pct)` % frente a `r round(fc$alto_pct)` %). Dentro de Medium y High la reincidencia a 2 años es similar entre grupos; en Low es mayor en personas afroamericanas (`r round(low_aa, 1)` % frente a `r round(low_c, 1)` %). Los falsos positivos son `r round(fa$fp, 1)` % y `r round(fc$fp, 1)` %, y los falsos negativos `r round(fa$fn, 1)` % y `r round(fc$fn, 1)` %. Este patrón es el esperable cuando la reincidencia observada difiere entre grupos (`r round(fa$base, 1)` % y `r round(fc$base, 1)` %), porque no es posible cumplir a la vez calibración e igualdad de errores (Chouldechova, 2017; Kleinberg et al., 2016). No permite concluir que el puntaje sea justo o injusto: eso depende del criterio de equidad que se adopte, y el resultado medido es un arresto, que depende también de cómo se vigila y se detiene a distintos grupos.
+
+**Tamaño de muestra.** Con 300 personas, las muestras tienen una mediana de `r round(resumen["300", "Eventos"])` eventos y la potencia para detectar el aporte del puntaje es de `r round(resumen["300", "Potencia (%)"], 1)` %; con 1.000 personas, la mediana es de `r round(resumen["1000", "Eventos"])` eventos y la potencia de `r round(resumen["1000", "Potencia (%)"], 1)` %. Esa potencia supone que el efecto es el estimado en la base completa; si fuera menor, también lo sería la potencia. Por eso, con una base del tamaño habitual en el curso, una conclusión sobre H3 dependería en buena medida de la muestra obtenida.
+
+**Alcance y limitaciones.**
+
+- Los datos corresponden a un solo condado y período, por lo que los resultados no se extienden sin más a otros contextos.
+- El evento es un nuevo arresto, no una conducta delictiva, y depende de la vigilancia y la detección.
+- El puntaje se construye con información que no está en la base (Angwin et al., 2016), por lo que el modelo 2 no es una réplica de su cálculo.
+- Se supone censura no informativa. La mayor parte de las censuras ocurre tarde, lo que es compatible con un fin de recolección y no con abandonos, pero no puede verificarse.
+- Los huecos entre intervalos se interpretan como lapsos fuera de riesgo (custodia), pero la fuente no lo confirma.
+- En el modelo 3 la prueba global de riesgos proporcionales queda cerca del umbral (p = `r round(p_ph3, 3)`) y no se modelaron efectos que varíen en el tiempo.
+- Los bosques se ajustaron con parámetros por defecto, una sola partición y concordancia como única medida.
+
+
+# Conclusiones y futuros pasos
+
+[Conclusiones]{.underline}
+
+1. El puntaje COMPAS se asocia de forma creciente con el tiempo hasta un nuevo arresto, pero al controlar por edad, antecedentes, sexo y cargo el exceso de riesgo por punto baja de 22% a 10%.
+2. Las variables observables ordenan el riesgo al menos tan bien como el puntaje solo, y agregar el puntaje aumenta la concordancia en `r round(c3 - c2, 2)`: el aporte es detectable, pero pequeño.
+3. Los bosques aleatorios de supervivencia no mejoran a los modelos de Cox con las mismas variables.
+4. La relación entre puntaje y riesgo no difiere de forma detectable entre personas afroamericanas y blancas, aunque los errores de clasificación sí difieren, de manera coherente con tasas de reincidencia observadas distintas.
+5. Con muestras de 300 personas, el aporte del puntaje se detecta solo en `r resumen["300", "Potencia (%)"]` % de los casos.
+
+[Próximos pasos]{.underline}
+
+- Modelar los periodos de custodia como covariable dependiente del tiempo, en lugar de tratarlos como huecos.
+- Probar otros modelos de aprendizaje automático (Cox penalizado, boosting) y ajustar los parámetros del bosque.
+- Repetir el análisis con la reincidencia violenta (`v_decile_score`), con otros condados o períodos, y estudiar si el efecto de la raza cambia con el tiempo.
+
+
+
+\newpage
+
+# Referencias {-}
+
+::: {#refs}
+:::
+
+
+```{=latex}
+\addtocontents{toc}{\protect\setcounter{tocdepth}{1}}
+```
+
+
+\newpage
+
+# Apéndice {-}
+
+## A. Depuración y recodificación {-}
+
+```{r ap-depuracion, echo=FALSE}
+data.frame(
+  Etapa = c("Archivo original", "Base de análisis"),
+  Filas = c(nrow(raw), nrow(data)),
+  Personas = c(length(unique(raw$id)), length(unique(data$id))),
+  Eventos = c(sum(raw$event), sum(data$event))
+) %>% kable(caption = paste("Tamaño de la base antes y después de la depuración.", fuente), booktabs=T) |> kableExtra::kable_styling(
+    latex_options = "hold_position")
+```
+
+La base de análisis excluye los intervalos de longitud cero y los registros sin puntaje; corrige 7 casos con solapamiento o duplicación de intervalos; y excluye las personas con grado de cargo ausente o en categorías de muy baja frecuencia (el cargo se recodificó en `Felony` y `Misdemeanor`).
+
+## B. Especificación del puntaje {-}
+
+```{r ap-spec, echo=FALSE}
+m_cont <- coxph(Surv(start, end, event) ~ decile_score, data = data)
+m_cat  <- coxph(Surv(start, end, event) ~ score_factor, data = data)
+m_fact <- coxph(Surv(start, end, event) ~ factor(decile_score), data = data)
+lr_lin <- anova(m_cont, m_fact)   # ¿se aparta de la linealidad?
+lr_cat <- anova(m_cat, m_fact)    # ¿las categorías pierden información?
+
+data.frame(
+  Especificación = c("Decil continuo", "Categorías (Low, Medium, High)", "Decil como factor"),
+  Parámetros = c(1, 2, 9),
+  AIC = round(sapply(list(m_cont, m_cat, m_fact), AIC), 1),
+  Concordancia = round(sapply(list(m_cont, m_cat, m_fact), function(m) summary(m)$concordance[1]), 3)
+) %>% kable(caption = paste("Tres especificaciones del puntaje en un modelo de Cox.", fuente), booktabs=T) |> kableExtra::kable_styling(
+    latex_options = "hold_position")
+```
+
+Frente al decil como factor, el decil continuo se aparta de la linealidad ($\chi^2$ = `r round(lr_lin$Chisq[2], 1)`, `r lr_lin$Df[2]` gl, p < 0,001), pero el factor requiere ocho parámetros más y deja la concordancia igual (`r round(summary(m_cont)$concordance[1],3)`). Las categorías pierden información ($\chi^2$ = `r round(lr_cat$Chisq[2], 1)`, `r lr_cat$Df[2]` gl) y bajan la concordancia a `r round(summary(m_cat)$concordance[1],3)`. Por eso los modelos usan el decil continuo, y las categorías oficiales se reservan para las curvas de Kaplan-Meier y las tablas descriptivas.
+
+```{r ap-martingala-decil, echo=FALSE,fig.width=6, fig.height=2.3, fig.cap=paste("Residuos martingala del modelo nulo según el decil COMPAS.", fuente)}
+m0 <- coxph(Surv(start, end, event) ~ 1, data = data)
+r0 <- residuals(m0, type = "martingale")
+par(mar = c(4, 4, 0.5, 0.5))
+plot(data$decile_score, r0, pch = 20, col = "grey60",
+     xlab = "Decil COMPAS", ylab = "Residuo martingala")
+lines(lowess(data$decile_score, r0), col = "red", lwd = 2)
+```
+
+\newpage
+
+## C. Supuestos de los modelos {-}
+
+```{r ap-ph, echo=FALSE}
+# Test de Schoenfeld: se muestra el modelo 1; los demás se imprimen en el mismo formato
+chequear_ph(modelo_score, "Riesgos proporcionales, modelo 1.")
+chequear_ph(modelo_cov_2, "Riesgos proporcionales, modelo 2.")
+chequear_ph(m_both,       "Riesgos proporcionales, modelo 3.")
+chequear_ph(m_int,        "Riesgos proporcionales, modelo de equidad (decil continuo).")
+```
+
+```{r ap-schoenfeld, echo=FALSE, fig.height=5, fig.cap=paste("Residuos de Schoenfeld escalados del modelo 3.", fuente)}
+par(mfrow = c(2, 3))
+plot(cox.zph(m_both))
+par(mfrow = c(1, 1))
+```
+
+```{r ap-forma, echo=FALSE, fig.height=3.2, fig.cap=paste("Forma funcional: residuos martingala del modelo sin la variable. Antecedentes sin transformar, antecedentes con log(1 + x) y edad.", fuente)}
+par(mar = c(4, 4, 1, 0.5))
+par(mfrow = c(1, 3))
+forma_funcional("priors_count", data)
+forma_funcional("priors_count", data, log1p, "log(1 + priors_count)")
+forma_funcional("age", data)
+par(mfrow = c(1, 1))
+```
+
+\newpage
+
+## D. Selección de variables adicionales {-}
+
+```{r ap-step, echo=FALSE}
+tabla_hr(m_step, "Modelo 2 ampliado, seleccionado por AIC hacia atrás: razones de riesgo.")
+```
+
+El AIC del modelo 2 es `r round(AIC(modelo_cov_2), 1)` y el del modelo seleccionado es `r round(AIC(m_step), 1)`. La única variable adicional retenida fue `r paste(extra, collapse = ", ")`, con un efecto pequeño que no cambia los demás coeficientes.
+
+\newpage
+
+\newpage
+
+## E. Sensibilidad de las conclusiones {-}
+
+```{r ap-sens, echo=FALSE}
+# (a) Edad como spline; (b) puntaje en categorías; (c) errores estándar agrupados por persona
+m_both_spl <- coxph(Surv(start, end, event) ~ splines::ns(age, 3) + sex + log(1 + priors_count) +
+                      cargo + decile_score, data = data)
+m_both_cat <- coxph(Surv(start, end, event) ~ age + sex + log(1 + priors_count) + cargo + score_factor,
+                    data = data)
+m_both_cl  <- coxph(Surv(start, end, event) ~ age + sex + log(1 + priors_count) + cargo +
+                      decile_score + cluster(id), data = data)
+
+ci_spl <- summary(m_both_spl)$conf.int["decile_score", ]
+ci_cat <- summary(m_both_cat)$conf.int
+ci_cl  <- summary(m_both_cl)$conf.int["decile_score", ]
+
+data.frame(
+  Especificación = c("Base (edad lineal)", "Edad como spline", "Errores agrupados por persona",
+                     "Categorías: Medium vs Low", "Categorías: High vs Low"),
+  HR = round(c(hr3[1], ci_spl[1], ci_cl[1], ci_cat["score_factorMedium", 1], ci_cat["score_factorHigh", 1]), 2),
+  `IC inf` = round(c(hr3[2], ci_spl[3], ci_cl[3], ci_cat["score_factorMedium", 3], ci_cat["score_factorHigh", 3]), 2),
+  `IC sup` = round(c(hr3[3], ci_spl[4], ci_cl[4], ci_cat["score_factorMedium", 4], ci_cat["score_factorHigh", 4]), 2),
+  check.names = FALSE
+) %>% kable(caption = paste("Razón de riesgo del puntaje en el modelo 3 según la especificación (por punto de decil, salvo las categorías).", fuente), booktabs=T) |> kableExtra::kable_styling(
+    latex_options = "hold_position")
+
+# Errores estándar con y sin agrupamiento por persona
+se_nor <- summary(m_both)$coefficients[, "se(coef)"]
+se_rob <- summary(m_both_cl)$coefficients[, "robust se"]
+data.frame(Variable = names(se_nor), `EE habitual` = round(se_nor, 4),
+           `EE robusta (cluster id)` = round(se_rob, 4), check.names = FALSE, row.names = NULL) %>%
+  kable(caption = paste("Errores estándar del modelo 3 con y sin agrupamiento por persona.", fuente), booktabs=T) |> kableExtra::kable_styling(
+    latex_options = "hold_position")
+```
+
+## F. Importancia de variables en el bosque {-}
+
+```{r ap-importancia, echo=FALSE, fig.height=2.4, fig.cap=paste("Importancia por permutación en el bosque con variables observables y puntaje.", fuente)}
+par(mar = c(4, 6, 0.5, 0.5))
+barplot(sort(rsf_b$importance), horiz = TRUE, las = 1, xlab = "Importancia (permutación)")
+```
+
+\newpage
+
+## G. Análisis según raza {-}
+
+```{r ap-km-raza, echo=FALSE, fig.height=3.2, fig.cap=paste("Curvas de Kaplan-Meier según puntaje COMPAS, por raza.", fuente)}
+# Mover acá el chunk `km-raza` de la sección 6.5 (no se reutiliza después)
+graficos <- lapply(grupos, function(g) {
+  dg <- d2[d2$race == g, ]
+  ggsurvplot(survfit(Surv(start, end, event) ~ score_factor, data = dg, id = id),
+             data = dg, censor = FALSE, title = g,
+             xlab = "Días desde la evaluación", ylab = "Probabilidad de no reincidir",
+             legend.title = "Puntaje", legend.labs = levels(dg$score_factor),
+             palette = c("#9ecae1", "#4292c6", "#08519c"), ylim = c(0, 1))$plot
+})
+grid.arrange(grobs = graficos, ncol = 2)
+```
+
+```{r ap-equidad, echo=FALSE}
+tabla_hr(m_int,   "Modelo de equidad (decil continuo): razones de riesgo con interacción raza x decil.")
+tabla_hr(m_int_c, "Modelo de equidad (categorías): razones de riesgo con interacción raza x puntaje.")
+```
+
+La prueba de razón de verosimilitud de la interacción da p = `r round(p_int,2)` con el decil continuo y p = `r round(p_int_c,2)` con las categorías.
+
+```{r tabla-calib,}
+# Reincidencia a 2 años dentro de cada nivel de puntaje
+p2 |> group_by(Raza = race, Puntaje = score_factor) |>
+  summarise(Personas = n(), `Reincide en 2 años (%, IC 95 %)` = pct_ic(sum(reincide2), n()),
+            .groups = "drop") |>
+  kable(caption = paste("Reincidencia a 2 años según puntaje y raza.", fuente), booktabs=T)|>
+  kableExtra::kable_styling(
+    latex_options = "hold_position")
+```
+
+```{r tabla-err,}
+# Errores de clasificación por raza
+p2 |> group_by(Raza = race) |>
+  summarise(`Falsos positivos (%, IC 95 %)` = pct_ic(sum(alto & !reincide2), sum(!reincide2)),
+            `Falsos negativos (%, IC 95 %)` = pct_ic(sum(!alto & reincide2), sum(reincide2)),
+            `Reincide en 2 años (%, IC 95 %)` = pct_ic(sum(reincide2), n()),
+            .groups = "drop") |>
+  kable(caption = paste("Errores de clasificación (riesgo alto = Medium o High) por raza.", fuente), booktabs = TRUE)|>
+  kableExtra::kable_styling(
+    latex_options = c("hold_position", "scale_down"))
+```
+
+```{r ap-conc-raza, cache=T}
+# Concordancia en la muestra de prueba dentro de cada grupo (se reutilizan los riesgos de 6.4),
+# con IC por bootstrap sobre las personas de cada grupo.
+set.seed(2)
+res_raza <- lapply(grupos, function(g) {
+  k <- which(te$race == g)
+  obs <- sapply(riesgos, function(r) cidx(r[k], te[k, ]))
+  bt <- replicate(500, {
+    i <- sample(k, replace = TRUE)
+    sapply(riesgos, function(r) cidx(r[i], te[i, ]))
+  })
+  paste0(format(round(obs, 3), nsmall = 3), " (",
+         format(round(apply(bt, 1, quantile, 0.025), 3), nsmall = 3), "–",
+         format(round(apply(bt, 1, quantile, 0.975), 3), nsmall = 3), ")")
+})
+tabla_conc_raza <- as.data.frame(res_raza, col.names = grupos, check.names = FALSE)
+rownames(tabla_conc_raza) <- names(riesgos)
+kable(tabla_conc_raza, caption = paste("Concordancia (IC 95 \\% por bootstrap) en la muestra de prueba, por raza.", fuente), booktabs = TRUE)|>
+  kableExtra::kable_styling(
+    latex_options = "hold_position")
+```
+
+\clearpage
+
+## H. Razones de riesgo en gráfico de bosque {-}
+
+```{r ap-forest, echo=FALSE, fig.width=8, fig.height=8, out.width="100%", fig.cap=paste("Razones de riesgo. Arriba: modelo 3. Abajo: modelo con raza y puntaje en categorías, sin interacción (N: intervalos).", fuente)}
+# ggforest() necesita variables presentes en la base y no transformaciones dentro de
+# la fórmula, así que se crea log_prior y se reajustan los modelos.
+df_f <- as.data.frame(data)
+df_f$log_prior <- log(1 + df_f$priors_count)
+m3_forest <- coxph(Surv(start, end, event) ~ age + sex + log_prior + cargo + decile_score, data = df_f)
+
+df2_f <- as.data.frame(d2)
+df2_f$log_prior <- log(1 + df2_f$priors_count)
+m_raza_forest <- coxph(Surv(start, end, event) ~ age + sex + log_prior + cargo + race + score_factor,
+                       data = df2_f)
+
+f1 <- ggforest(m3_forest, data = df_f, main = "Modelo 3", refLabel = "referencia",
+               noDigits = 2, fontsize = 0.8)
+f2 <- ggforest(m_raza_forest, data = df2_f, main = "Modelo con raza", refLabel = "referencia",
+               noDigits = 2, fontsize = 0.8)
+gridExtra::grid.arrange(f1, f2, ncol = 1, heights = c(3.6, 4.7))
+```
+
+\newpage
+
+## I. Supervivencia global {-}
+
+```{r ap-km-global, echo=FALSE, fig.height=3, fig.cap=paste("Curva de Kaplan-Meier global del tiempo hasta nuevo arresto.", fuente)}
+ggsurvplot(fit_global, data = data, conf.int = TRUE, censor = FALSE, legend = "none",
+           xlab = "Días desde la evaluación", ylab = "Probabilidad de no reincidir",
+           break.time.by = 200, ylim = c(0, 1), size = 0.6, conf.int.alpha = 0.25)$plot
+```
+
+## J. Disponibilidad de los datos y del código {-}
+
+Los datos provienen del repositorio público de ProPublica
+_[propublica/compas-analysis](https://github.com/propublica/compas-analysis) (Angwin et al., 2016)_, archivo `cox-parsed.csv`. El código de este informe y las instrucciones para reproducirlo están en
+_[JimenaPadin/ReincidenciaPenitenciaria-AnalisisSupervivencia-2026](https://github.com/JimenaPadin/ReincidenciaPenitenciaria-AnalisisSupervivencia-2026)_.
+
