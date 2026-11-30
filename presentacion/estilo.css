@@ -1,0 +1,34 @@
+/* ---------- títulos ---------- */
+.reveal h2 { font-size: 1.5em; color: #08519c; border-bottom: 2px solid #9ecae1; padding-bottom: .15em; }
+.reveal .footer { font-size: .5em; }
+.reveal .notes { text-align: left; }
+
+/* ---------- neutralizar .smaller (por si queda alguno) ---------- */
+.reveal .slide.smaller { font-size: inherit !important; }
+.reveal .slide.smaller table { font-size: inherit; }
+
+/* ---------- TEXTO: .txt-s / .txt-m / .txt-l (en el título de la diapo) ---------- */
+.reveal .slide p, .reveal .slide li { font-size: 28px; }          /* por defecto = m */
+.reveal .txt-s p, .reveal .txt-s li { font-size: 22px; }
+.reveal .txt-m p, .reveal .txt-m li { font-size: 28px; }
+.reveal .txt-l p, .reveal .txt-l li { font-size: 34px; }
+
+/* ---------- TABLAS: .tab-s / .tab-m / .tab-l (independientes del texto) ---------- */
+.reveal table, .reveal table th, .reveal table td { font-size: 24px; }   /* por defecto = m */
+.reveal .tab-s table, .reveal .tab-s table th, .reveal .tab-s table td { font-size: 18px !important; }
+.reveal .tab-m table, .reveal .tab-m table th, .reveal .tab-m table td { font-size: 24px !important; }
+.reveal .tab-l table, .reveal .tab-l table th, .reveal .tab-l table td { font-size: 30px !important; }
+.reveal table th, .reveal table td { padding: .3em .8em; }
+
+/* ---------- CALLOUTS: .cal-s / .cal-l (en el callout), sin ícono ---------- */
+.reveal .callout .callout-icon-container,
+.reveal .callout .callout-icon { display: none !important; }
+.reveal .callout.cal-s .callout-body-container,
+.reveal .callout.cal-s .callout-body-container p,
+.reveal .callout.cal-s .callout-title-container { font-size: 22px !important; }
+.reveal .callout.cal-l .callout-body-container,
+.reveal .callout.cal-l .callout-body-container p,
+.reveal .callout.cal-l .callout-title-container { font-size: 34px !important; }
+
+/* ---------- referencias ---------- */
+.reveal .refs li { margin-bottom: .5em; font-size: 20px; }

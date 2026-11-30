@@ -1,0 +1,307 @@
+---
+title: "Tiempo hasta la reincidencia y puntaje COMPAS"
+subtitle: "Análisis de Supervivencia - Trabajo final"
+author: "Jimena Padín"
+date: "Diciembre de 2026"
+date-format: "YYYY"
+lang: es
+format:
+  revealjs:
+    theme: simple
+    slide-number: true
+    transition: fade
+    width: 1280
+    height: 720
+    center: false
+    embed-resources: true
+    footer: "Padín (2026). Datos: ProPublica, condado de Broward"
+    css: estilo.css
+---
+
+## El problema
+
+::: {.incremental}
+- COMPAS: puntaje de 1 a 10 que estima el riesgo de reincidencia; se usa en el sistema penal de EE. UU.
+
+- 2016, ProPublica: entre quienes **no reincidieron**, las personas afrodescendientes recibían con más frecuencia puntaje alto (Angwin et al., 2016).
+
+- Los desarrolladores respondieron: el puntaje está calibrado dentro de cada grupo (Dieterich et al., 2016).
+- Ambas cosas pueden ser ciertas a la vez si las tasas de reincidencia difieren (Chouldechova, 2017; Kleinberg et al., 2016).
+:::
+
+. . .
+
+::: {.callout-note}
+## Pregunta de este trabajo
+¿Cuánta información sobre el **tiempo hasta un nuevo arresto** agrega el puntaje, una vez conocidos edad, antecedentes, sexo y tipo de cargo? ¿Y esa relación cambia según raza?
+:::
+
+::: notes
+[1:30] No vengo a resolver la discusión de 2016, sino a hacer una pregunta previa y acotada que se puede responder con análisis de supervivencia. Si el aporte es escaso, el puntaje funciona en gran medida como resumen de variables observables.
+:::
+
+## Hipótesis
+
+| | |
+|---|---|
+| **H1** | El puntaje se asocia de forma creciente con el riesgo de nuevo arresto. |
+| **H2** | Las covariables observables predicen al menos tan bien como el puntaje solo. |
+| **H3** | El puntaje aporta información adicional a la de las observables. |
+| **H4** | La asociación puntaje–riesgo no difiere entre personas afrodescendientes y caucasicas. |
+
+::: {.callout-note appearance="simple"}
+
+## Preguntas complementarias: 
+¿un bosque aleatorio de supervivencia mejora a Cox? ¿Cómo se distribuyen puntaje y errores según raza?
+:::
+
+::: notes
+[1:00] Cada hipótesis se corresponde con una sección de resultados. H4 está formulada como ausencia de interacción: lo voy a discutir con cuidado, porque no rechazar no es demostrar.
+:::
+
+## Datos
+
+:::: {.columns}
+::: {.column width="45%"}
+- `cox-parsed.csv` de ProPublica (Broward), formato de proceso de conteo: un intervalo `(start, end]` por fila.
+- Tras la depuración: **10.279 personas, 13.291 intervalos, 3.441 nuevos arrestos**.
+- **66,5 %** de censura; se concentra tarde (percentil 5 en el día 494): compatible con cierre administrativo.
+- KM global: **75,2 %** sin reincidir al año y **65,9 %** a los dos años.
+:::
+::: {.column width="55%"}
+| Puntaje | Personas | % reincide | Edad media | Antec. (media) |
+|:--|--:|--:|--:|--:|
+| Low | 5.728 | 22,9 | 38,0 | 1,67 |
+| Medium | 2.605 | 42,0 | 32,0 | 4,27 |
+| High | 1.946 | 53,2 | 30,3 | 6,73 |
+:::
+::::
+
+::: notes
+[1:30] Dos bases: intervalos para KM y Cox; una base por persona (tiempo total en riesgo y evento) para bosques y tablas a horizonte fijo, porque el bosque no admite start/end. Los huecos entre intervalos se interpretan como custodia, pero la fuente no lo confirma: está en limitaciones.
+:::
+
+## Metodología
+
+1. **Depuración** y dos bases de análisis (intervalos / persona).
+2. **Kaplan–Meier** global y por categoría; log-rank vía test de score de Cox (`survdiff` no admite start/end).
+3. **Cox** (Efron): modelo 1 = puntaje; modelo 2 = edad, sexo, log(1 + antecedentes), cargo; modelo 3 = ambos. LR (2 ⊂ 3), AIC, concordancia de Harrell.
+4. **Especificación**: decil continuo; antecedentes en log(1 + x); edad lineal.
+5. **Supuestos**: residuos de Schoenfeld y martingala.
+6. **Bosques de supervivencia** (RSF): 70/30 por persona; concordancia en prueba con IC por bootstrap (B = 1.000).
+7. **Raza**: interacción raza × puntaje; errores a 730 días con IC de Wilson (descriptivo).
+8. **Simulación**: 500 submuestras de 100, 300 y 1.000 personas.
+
+::: notes
+[2:00] Núcleo del curso (Moore, 2016): KM, log-rank, Cox, LR/AIC, diagnósticos. Extensiones propias: bosques, bootstrap, tablas de equidad y simulación. No leer la lista: nombrar el orden y decir que cada paso responde a una hipótesis.
+:::
+
+## H1: el puntaje ordena el tiempo hasta el nuevo arresto
+
+:::: {.columns}
+::: {.column width="58%"}
+![](figuras/km-score-1.png){fig-alt="Curvas de Kaplan-Meier por categoría de puntaje" width="100%"}
+:::
+::: {.column width="42%"}
+- Las curvas se separan desde los primeros meses y se ordenan: Low > Medium > High.
+- Log-rank: p < 0,001.
+- **Modelo 1**: HR = **1,22** por punto de decil (IC 95 %: 1,21–1,23), concordancia 0,665.
+- Riesgos proporcionales: no se rechaza (p = 0,237); con 3.441 eventos el test tiene potencia para desvíos pequeños.
+:::
+::::
+
+::: notes
+[1:30] H1 se sostiene. Un punto más de decil se asocia con un 22 % más de riesgo instantáneo de nuevo arresto.
+:::
+
+## H2 y H3: ¿cuánto agrega el puntaje?
+
+&nbsp;
+
+| Modelo | Parámetros | AIC | Concordancia | HR del puntaje |
+|:--|--:|--:|--:|--:|
+| 1: solo puntaje | 1 | 59.927,3 | 0,665 | 1,22 |
+| 2: observables | 4 | 59.543,7 | 0,684 | — |
+| 3: ambos | 5 | **59.378,2** | **0,695** | **1,10** (1,09–1,12) |
+
+
+&nbsp;
+
+. . .
+
+- Observables solos ≥ puntaje solo (**H2**).
+- Al agregar el puntaje: LR χ² = 167,5 (1 gl, p < 0,001); la HR baja de 1,22 a 1,10 → el puntaje comparte información con las covariables (edad ρ = −0,41; antecedentes $\rho$ = 0,44).
+- **H3:** aporte detectable, pero pequeño (+0,011 de concordancia).
+
+::: notes
+[2:00] La mitad del exceso de riesgo del puntaje (en escala logarítmica) ya está en las variables observables. Con 3.441 eventos, la LR detecta diferencias pequeñas: que rechace no equivale a que el aporte sea sustantivo. Sensibilidad: spline de edad, categorías, errores agrupados por persona; ninguna cambia la conclusión (Apéndice E). Selección hacia atrás por AIC: solo entra juv_other_count y no cambia nada.
+:::
+
+## Razones de riesgo del modelo 3 {.tab-l}
+
+![](figuras/modelo3.png){fig-align="center" width="100%"}
+
+## ¿Mejora un modelo más flexible? Bosques vs. Cox
+
+Concordancia en la muestra de prueba (n = 3.084 personas), IC 95 % por bootstrap:
+
+| Modelo | Concordancia | IC 95 % |
+|:--|--:|:--:|
+| Cox: solo puntaje | 0,662 | 0,646–0,677 |
+| Cox: observables | 0,676 | 0,660–0,692 |
+| Cox: observables + puntaje | **0,687** | 0,672–0,703 |
+| Bosque: observables | 0,662 | 0,647–0,678 |
+| Bosque: observables + puntaje | 0,678 | 0,663–0,693 |
+
+&nbsp;
+
+- Bosque − Cox: **−0,014** (−0,023; −0,005) con observables y **−0,010** (−0,017; −0,002) con ambos.
+- Puntaje agregado a Cox con observables: **+0,012** (0,006; 0,017).
+
+::: notes
+[2:00] Los bosques no superan a Cox: la relación parece bien aproximada por el modelo semiparamétrico con la forma funcional elegida. Cuidado con lo que no puedo decir: bosque con parámetros por defecto, una sola partición, concordancia como única medida (ordenamiento, no calibración).
+:::
+
+## H4: ¿la relación puntaje–riesgo cambia según raza? {.txt-l}
+
+:::: {.columns}
+::: {.column width="50%"}
+**Cox con interacción raza × decil**
+
+- HR por punto: **1,12** (blancas) vs. **1,09** (afroamericanas)
+- Cociente: **0,98** (IC 95 %: 0,95–1,01)
+- LR de la interacción: p = 0,147 (con categorías, p = 0,244)
+- PH del término raza: p = 0,039 (global 0,098)
+:::
+::: {.column width="50%"}
+**Lectura**
+
+- No hay evidencia de que la asociación difiera…
+- …pero el IC es compatible con una asociación algo menor en personas afroamericanas.
+- No se descarta un efecto de raza que cambie con el tiempo (no explorado).
+:::
+::::
+
+::: notes
+[1:30] H4: no se rechaza, y lo digo con la cautela correspondiente. Que no se rechace no demuestra igualdad. Pasamos a la parte descriptiva, donde sí aparecen diferencias.
+:::
+
+## Errores de clasificación a 2 años
+
+n = 6.552 personas con horizonte de 730 días observable; riesgo alto = Medium o High.
+
+| | Medium/High | Reincide a 2 años por puntaje (Low / Med / High) | Falsos positivos | Falsos negativos | Reincide |
+|:--|--:|:--:|--:|--:|--:|
+| Blancas | 36 % | 27,5 / 49,2 / 60,9 | **26,9 %** | **47,7 %** | 36,8 % |
+| Afroamericanas | 60 % | 33,5 / 49,7 / 61,5 | **50,6 %** | **28,3 %** | 46,8 % |
+
+&nbsp;
+
+- Dentro de Medium y High la reincidencia es similar entre grupos; en Low es mayor en afroamericanas (33,5 % vs. 27,5 %, IC que no se solapan).
+- Es el patrón esperable cuando la reincidencia observada difiere: no pueden cumplirse a la vez calibración e igualdad de errores.
+- No permite decir que el puntaje es justo o injusto: depende del criterio y de que el resultado es un *arresto*.
+
+::: notes
+[2:00] Es la reconciliación con la controversia de 2016. Los dos lados tienen razón en su propia métrica. Concordancia por raza en el conjunto de prueba es similar (0,64–0,68 en ambos grupos, IC que se solapan; Apéndice G).
+:::
+
+## Con muestras chicas, ¿qué pasa? Simulación
+
+500 submuestras aleatorias por tamaño (sin reposición), modelo 3:
+
+| Personas | Eventos (mediana) | **Potencia** | Ancho IC | Cobertura |
+|--:|--:|--:|--:|--:|
+| 100 | 34 | 25,0 % | 0,35 | 93,6 % |
+| 300 | 101 | **57,6 %** | 0,19 | 95,6 % |
+| 1.000 | 334 | 98,8 % | 0,10 | 96,8 % |
+
+&nbsp;
+
+- Potencia: proporción de réplicas donde la LR rechaza al 5 % para el aporte del puntaje.
+- Cobertura medida contra la estimación de la base completa (HR = 1,10), que es referencia, no verdad.
+- Con una base de tamaño habitual en el curso, la conclusión sobre H3 dependería de la muestra obtenida.
+
+::: notes
+[1:30] Esto responde por qué las conclusiones de H3 dependen del tamaño: con 300 personas el aporte solo se detecta en poco más de la mitad de las réplicas. La potencia supone que el efecto es el estimado en la base completa.
+:::
+
+## Alcance y limitaciones {.txt-l}
+
+- Un solo condado y período: no se extiende sin más a otros contextos.
+- El evento es un **arresto**, no conducta delictiva: depende de vigilancia y detección.
+- El puntaje usa información que no está en la base: el modelo 2 **no replica** su cálculo.
+- Los huecos entre intervalos se leen como custodia, pero la fuente no lo confirma.
+- Modelo 3: PH global p = 0,058, cerca del umbral; sin efectos variables en el tiempo.
+- Bosques con parámetros por defecto, una partición y concordancia como única medida.
+
+## Conclusiones y próximos pasos
+
+:::: {.columns}
+::: {.column width="52%"}
+1. El puntaje se asocia con el tiempo al nuevo arresto, pero al controlar su exceso de riesgo baja de **22 % a 10 % por punto**.
+2. Las observables ordenan el riesgo al menos tan bien; el puntaje suma **+0,01** de concordancia: aporte detectable y pequeño.
+3. Los bosques **no mejoran** a Cox.
+4. No hay diferencia detectable en la relación puntaje–riesgo por raza; los errores sí difieren, de forma coherente con tasas de reincidencia distintas.
+5. Con 300 personas el aporte se detecta en el **57,6 %** de los casos.
+:::
+::: {.column width="6%"}
+:::
+::: {.column width="42%"}
+**Próximos pasos**
+
+- Custodia como covariable dependiente del tiempo.
+- Cox penalizado, boosting y ajuste de parámetros del bosque.
+- Reincidencia violenta (`v_decile_score`), otros condados y períodos; efecto de raza en el tiempo.
+
+**Código y datos**
+
+github.com/JimenaPadin/ReincidenciaPenitenciaria-AnalisisSupervivencia-2026
+:::
+::::
+
+::: notes
+[1:00] Cerrar con la idea central: el puntaje resume en buena parte información que ya está en las variables observables y agrega un aporte pequeño. Invitar a preguntas.
+:::
+
+## Gracias {.center}
+
+¿Preguntas?
+
+&nbsp;
+
+&nbsp;
+
+::: {.refs}
+Angwin et al. (2016) · Chouldechova (2017) · Cox (1972) · Dieterich et al. (2016) · Harrell et al. (1982) · Ishwaran et al. (2008) · Kaplan y Meier (1958) · Kleinberg et al. (2016) · Moore (2016) · Therneau y Grambsch (2000) · Wilson (1927). Lista completa en el informe.
+:::
+
+# Anexo (láminas de respaldo) {.unnumbered}
+
+## Respaldo 1: supuesto de riesgos proporcionales
+
+::: {.column width="45%"}
+
+| Modelo | Test global (p) |
+|:--|--:|
+| 1: puntaje | 0,237 |
+| 2: observables | 0,361 |
+| 3: ambos | 0,058 |
+| Equidad (con interacción) | 0,098 (raza: 0,039) |
+:::
+::: {.column width="55%"}
+![](figuras/ap-schoenfeld-1.png){width="100%" fig-alt="Residuos de Schoenfeld del modelo 3"}
+:::
+
+
+
+## Respaldo 2: sensibilidad del HR del puntaje (modelo 3) {.tab-l}
+
+&nbsp;
+
+| Especificación | HR | IC 95 % |
+|:--|--:|:--:|
+| Base (edad lineal) | 1,10 | 1,09–1,12 |
+| Edad como spline | 1,09 | 1,08–1,11 |
+| Errores agrupados por persona | 1,10 | 1,09–1,12 |
+| Categorías: Medium vs. Low | 1,45 | 1,33–1,58 |
+| Categorías: High vs. Low | 1,78 | 1,61–1,96 |
