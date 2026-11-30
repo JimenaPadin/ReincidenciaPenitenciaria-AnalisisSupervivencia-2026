@@ -14,7 +14,8 @@ Se estudia cuánta información sobre el tiempo hasta un nuevo arresto agrega el
 ```
 ├── data/cox-parsed.csv
 ├── informe/
-│   ├── informe-compas.Rmd      # informe (R Markdown, bookdown::pdf_document2); contiene todo el código
+│   ├── informe-compas.pdf
+│   ├── informe-compas.Rmd      # informe (R Markdown, bookdown::pdf_document2)
 │   ├── referencias.bib
 │   ├── paquetes.bib            # generado con knitr::write_bib()
 │   └── apa.csl
@@ -32,9 +33,6 @@ Se estudia cuánta información sobre el tiempo hasta un nuevo arresto agrega el
 3. Abrir `informe/informe-compas.Rmd` y hacer *Knit* a PDF (requiere LaTeX, p. ej. `tinytex::install_tinytex()`).
    La simulación y los bosques tardan; los resultados se guardan en caché (`cache=TRUE`).
 4. Presentación (requiere [Quarto](https://quarto.org)): `quarto render presentacion/presentacion_compas.qmd`.
-   Usa las figuras generadas por el informe en `informe/figuras/`.
-
-Semilla de la partición de los bosques: `-2026`.
 
 ## Referencias
 
