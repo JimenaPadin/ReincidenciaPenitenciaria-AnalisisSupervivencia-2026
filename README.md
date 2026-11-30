@@ -21,7 +21,9 @@ Se estudia cuánta información sobre el tiempo hasta un nuevo arresto agrega el
 │   └── apa.csl
 ├── presentacion/
 │   ├── presentacion_compas.qmd # defensa (Quarto, revealjs)
-│   └── estilo.css
+│   ├── presentacion_compas.html
+│   ├── estilo.css
+│   └── figuras/
 ├── README.md
 └── *.Rproj
 ```
