@@ -1,57 +1,42 @@
-# Reincidencia en personas liberadas de prisión: análisis de supervivencia
+# Tiempo hasta la reincidencia y puntaje COMPAS: análisis de supervivencia
 
-Trabajo final de la materia **Análisis de Supervivencia** (licenciatura). Metodología basada en Moore (2016), *Applied Survival Analysis Using R*.
+Trabajo final de **Análisis de Supervivencia** (licenciatura en Estadística, 2026). Metodología basada en Moore (2016), *Applied Survival Analysis Using R*.
 
-Se analiza el tiempo hasta un nuevo arresto en el conjunto de datos `Rossi` (paquete `carData`), correspondiente al estudio de Rossi, Berk y Lenihan (1980).
+Se estudia cuánta información sobre el tiempo hasta un nuevo arresto agrega el puntaje COMPAS una vez conocidos edad, sexo, antecedentes y tipo de cargo, con modelos de Cox, bosques aleatorios de supervivencia, un análisis según raza y una simulación con submuestras.
+
+## Datos
+
+`data/cox-parsed.csv`, del repositorio público de ProPublica
+([propublica/compas-analysis](https://github.com/propublica/compas-analysis), condado de Broward; Angwin et al., 2016).
 
 ## Estructura
 
 ```
-reincidencia-supervivencia/
-├── R/
-│   ├── 00_setup.R               # paquetes, datos y funciones compartidas
-│   ├── 01_exploracion.R         # descripción de los datos y censura
-│   ├── 02_kaplan_meier.R        # Kaplan-Meier y log-rank
-│   ├── 03_cox.R                 # modelo de Cox
-│   ├── 04_diagnosticos.R        # Schoenfeld, martingala, deviance, dfbeta
-│   ├── 05_covariable_tiempo.R   # empleo como covariable dependiente del tiempo
-│   ├── 06_parametricos.R        # Weibull y otros, comparación con Cox
-│   └── 99_citas.R               # citas de paquetes (citation()) y paquetes.bib
+├── data/cox-parsed.csv
 ├── informe/
-│   ├── informe.qmd              # informe en Quarto (máx. 10 páginas)
-│   ├── referencias.bib          # bibliografía
-│   └── paquetes.bib             # generado por R/99_citas.R
-├── resultados/
-│   ├── figuras/                 # gráficos generados
-│   └── tablas/                  # tablas generadas (CSV)
-├── run_all.R                    # corre todo el análisis en orden
-├── _quarto.yml
-└── reincidencia-supervivencia.Rproj
+│   ├── informe-compas.Rmd      # informe (R Markdown, bookdown::pdf_document2); contiene todo el código
+│   ├── referencias.bib
+│   ├── paquetes.bib            # generado con knitr::write_bib()
+│   └── apa.csl
+├── presentacion/
+│   ├── presentacion_compas.qmd # defensa (Quarto, revealjs)
+│   └── estilo.css
+├── README.md
+└── *.Rproj
 ```
 
 ## Cómo reproducirlo
 
-1. Abrir `reincidencia-supervivencia.Rproj` en RStudio (o ubicarse en la raíz del proyecto).
-2. Correr el análisis completo:
+1. Abrir el archivo `.Rproj` en RStudio.
+2. Instalar los paquetes: `survival`, `survminer`, `randomForestSRC`, `ggplot2`, `dplyr`, `knitr`, `kableExtra`, `gridExtra`, `bookdown`.
+3. Abrir `informe/informe-compas.Rmd` y hacer *Knit* a PDF (requiere LaTeX, p. ej. `tinytex::install_tinytex()`).
+   La simulación y los bosques tardan; los resultados se guardan en caché (`cache=TRUE`).
+4. Presentación (requiere [Quarto](https://quarto.org)): `quarto render presentacion/presentacion_compas.qmd`.
+   Usa las figuras generadas por el informe en `informe/figuras/`.
 
-   ```r
-   source("run_all.R")
-   ```
-
-   Los paquetes que falten se instalan automáticamente (`survival`, `carData`, `survminer`, `ggplot2`, `knitr`).
-3. Generar el informe (requiere [Quarto](https://quarto.org); para PDF, LaTeX, por ejemplo `quarto install tinytex`):
-
-   ```bash
-   quarto render informe/informe.qmd --to pdf
-   ```
-
-## Citas
-
-- Para citar los paquetes de R: `citation("survival")`, `citation("carData")`, etc. `R/99_citas.R` imprime todas y genera `informe/paquetes.bib`.
-- El informe usa por defecto el estilo de citas de Pandoc (autor-año). Para APA 7, descargar `apa.csl` del repositorio *Citation Style Language* a `informe/` y descomentar la línea `csl: apa.csl` del encabezado de `informe.qmd`.
-
+Semilla de la partición de los bosques: `-2026`.
 
 ## Referencias
 
+- Angwin, J., Larson, J., Mattu, S., & Kirchner, L. (2016). *Machine Bias*. ProPublica.
 - Moore, D. F. (2016). *Applied Survival Analysis Using R*. Springer.
-- Rossi, P. H., Berk, R. A., & Lenihan, K. J. (1980). *Money, Work, and Crime: Experimental Evidence*. Academic Press.
